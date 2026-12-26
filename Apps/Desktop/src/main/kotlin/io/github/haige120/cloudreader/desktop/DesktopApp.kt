@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.haige120.cloudreader.core.application.matchesReaderBook
 import io.github.haige120.cloudreader.core.application.AppDestination
 import io.github.haige120.cloudreader.core.model.ChatRecord
 import io.github.haige120.cloudreader.core.model.ChatMessage
@@ -211,8 +212,19 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                 AssistantContent(chats,active,draft,busy,includeContext,preview,aiError,
                     settings.assistantLabel(),
                     {draft=it},{id->
-                        requestJob?.cancel(); activeId=id; contextBook=null; excerpt=null; nearby=null; draft=""; aiError=null
-                        includeContext=chats.first{it.id==id}.includeBookContext
+                        val chosen = chats.firstOrNull { it.id == id }
+                        if (chosen != null) {
+                            requestJob?.cancel()
+                            activeId = id
+                            if (!matchesReaderBook(contextBook?.id?.value, chosen.bookID)) {
+                                contextBook = null
+                                excerpt = null
+                                nearby = null
+                            }
+                            draft = ""
+                            aiError = null
+                            includeContext = chosen.includeBookContext
+                        }
                     },{
                         requestJob?.cancel(); contextBook=source; activeId=null; includeContext=source!=null; draft=""; aiError=null
                     },

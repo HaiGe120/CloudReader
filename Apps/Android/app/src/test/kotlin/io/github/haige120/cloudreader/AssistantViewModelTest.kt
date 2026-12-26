@@ -99,6 +99,34 @@ class AssistantViewModelTest {
         assertNull(model.state.value.pendingReaderContext)
     }
 
+    @Test fun sameBookHistoryRestoresConsentButKeepsTheCurrentPassage() = runTest(dispatcher) {
+        val book = BookRecord("BookA", "Title", fileName = "a.txt", format = "txt", addedAt = 1.0, modifiedAt = 1.0)
+        val context = AssistantContext(book, "current", "nearby")
+        val saved = chat("saved", true).copy(bookID = "booka", selectedText = "stale")
+        val optedOut = chat("private", false).copy(bookID = book.id)
+        val other = chat("other", true).copy(bookID = "BookB")
+        var requested: ChatRecord? = null
+        val model = AssistantViewModel(FakeStore(listOf(saved, optedOut, other)), AssistantRequester { _, chat ->
+            requested = chat
+            "answer"
+        })
+        runCurrent()
+        model.prepareReaderContext(context)
+        model.selectConversation(optedOut.id)
+        assertFalse(model.state.value.includeContext)
+        assertEquals(context, model.state.value.pendingReaderContext)
+        model.selectConversation(saved.id)
+        model.updateDraft("Explain")
+        model.send(AIProfile(model = "test"))
+        advanceUntilIdle()
+        assertEquals("current", requested?.selectedText)
+        assertEquals("nearby", requested?.bookContext)
+        assertNull(model.state.value.pendingReaderContext)
+        model.prepareReaderContext(context)
+        model.selectConversation(other.id)
+        assertNull(model.state.value.pendingReaderContext)
+    }
+
     @Test fun explicitlyChangingConversationDiscardsPendingReaderContext() = runTest(dispatcher) {
         val saved = chat("saved")
         val model = AssistantViewModel(FakeStore(listOf(saved)), AssistantRequester { _, _ -> "answer" })

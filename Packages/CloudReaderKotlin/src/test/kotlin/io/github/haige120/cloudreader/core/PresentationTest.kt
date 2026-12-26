@@ -30,6 +30,19 @@ class PresentationTest {
             shareQuestion("new question", chat, true, "Title", null, "visible", null))
     }
 
+    @Test fun onlySameBookHistoryCanKeepAPassageAndSharedExcerptsAreBounded() {
+        assertTrue(matchesReaderBook("bookA", "BOOKA"))
+        assertFalse(matchesReaderBook("bookA", "bookB"))
+        assertFalse(matchesReaderBook(null, null))
+        assertFalse(matchesReaderBook("", ""))
+        val selection = "a".repeat(18_000)
+        val nearby = "b".repeat(18_000)
+        val shared = shareQuestion("Why?", null, true, null, null, selection + "overflow", nearby + "overflow")
+        assertTrue(shared.contains(selection))
+        assertTrue(shared.contains(nearby))
+        assertFalse(shared.contains("overflow"))
+    }
+
     @Test fun portablePdfResumeMatchesAppleAndAndroidPageFractions(){
         assertEquals(0,resumePdfPage(0.0,5));assertEquals(0,resumePdfPage(.2,5))
         assertEquals(3,resumePdfPage(.8,5));assertEquals(4,resumePdfPage(1.0,5))

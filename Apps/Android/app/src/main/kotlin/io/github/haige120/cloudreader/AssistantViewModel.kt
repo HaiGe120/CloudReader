@@ -7,6 +7,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import io.github.haige120.cloudreader.ai.AIProfile
+import io.github.haige120.cloudreader.core.application.matchesReaderBook
 import io.github.haige120.cloudreader.domain.BookRecord
 import io.github.haige120.cloudreader.domain.ChatMessage
 import io.github.haige120.cloudreader.domain.ChatRecord
@@ -68,7 +69,7 @@ class AssistantViewModel(
             store.conversations.collect { chats ->
                 val sorted = chats.sortedByDescending { it.modifiedAt }
                 val reader = mutableState.value.pendingReaderContext
-                val restored = if (waitingForReaderHistory) sorted.firstOrNull { it.bookID == reader?.book?.id && it.bookID != null } else null
+                val restored = if (waitingForReaderHistory) sorted.firstOrNull { matchesReaderBook(reader?.book?.id, it.bookID) } else null
                 historyLoaded = true
                 waitingForReaderHistory = false
                 val selected = restored?.id ?: mutableState.value.activeConversationId
@@ -86,11 +87,19 @@ class AssistantViewModel(
 
     fun updateDraft(value: String) { mutableState.value = mutableState.value.copy(draft = value) }
 
-    fun selectConversation(id: String?) {
+    fun selectConversation(id: String?) = activate(id, fromHistory = true)
+
+    private fun activate(id: String?, fromHistory: Boolean = false) {
         waitingForReaderHistory = false
         savedState[ACTIVE_ID] = id
         val chat = mutableState.value.conversations.firstOrNull { it.id == id }
-        mutableState.value = mutableState.value.copy(activeConversationId = id, includeContext = chat?.includeBookContext ?: false, error = null, pendingReaderContext = null)
+        val pending = mutableState.value.pendingReaderContext?.takeIf {
+            fromHistory && matchesReaderBook(it.book?.id, chat?.bookID)
+        }
+        mutableState.value = mutableState.value.copy(
+            activeConversationId = id, includeContext = chat?.includeBookContext ?: false,
+            error = null, pendingReaderContext = pending,
+        )
     }
 
     fun newConversation() = selectConversation(null)
@@ -101,8 +110,8 @@ class AssistantViewModel(
     }
 
     fun prepareReaderContext(context: AssistantContext) {
-        val previous = context.book?.let { book -> mutableState.value.conversations.firstOrNull { it.bookID == book.id } }
-        selectConversation(previous?.id)
+        val previous = context.book?.let { book -> mutableState.value.conversations.firstOrNull { matchesReaderBook(book.id, it.bookID) } }
+        activate(previous?.id)
         waitingForReaderHistory = !historyLoaded
         mutableState.value = mutableState.value.copy(pendingReaderContext = context, includeContext = previous?.includeBookContext ?: (context.book != null))
     }
@@ -161,7 +170,7 @@ class AssistantViewModel(
                     includeBookContext = consent,
                     modifiedAt = now,
                 )
-                selectConversation(withUser.id)
+                activate(withUser.id)
                 store.save(withUser)
                 val answer = requester.ask(profile, withUser.copy(messages = withUser.messages.takeLast(40)))
                 store.appendReply(withUser.id, ChatMessage(UUID.randomUUID().toString().uppercase(), "assistant", answer, nowFoundationSeconds()))

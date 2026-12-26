@@ -80,8 +80,8 @@ fun AssistantContent(chats: List<ChatRecord>, active: ChatRecord?, draft: String
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(includeContext, onCheckedChange = onConsent, enabled = !busy)
                 Column(Modifier.weight(1f)) {
-                    Text("Include selected passage or book text")
-                    Text("Sent only with consent · up to 18,000 characters · saved with this chat and synced", style = MaterialTheme.typography.labelSmall)
+                    Text("Include book details and excerpts")
+                    Text("Selection and nearby text can each use up to 18,000 characters. Included excerpts are saved and synced with this chat.", style = MaterialTheme.typography.labelSmall)
                 }
             }
             if (includeContext && !keyboardVisible) Text(contextPreview.take(240), style = MaterialTheme.typography.bodySmall,
