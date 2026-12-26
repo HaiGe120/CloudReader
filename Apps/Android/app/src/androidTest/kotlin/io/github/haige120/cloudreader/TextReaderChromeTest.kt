@@ -46,6 +46,38 @@ class TextReaderChromeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val sample = (1..500).joinToString("\n\n") { "Passage $it: This reading fixture has enough selectable words to exercise scrolling and horizontal pages." }
 
+    @Test fun favoritesAndPageTurnsAreAvailableInTheScrollingReader() {
+        val favorite = mutableStateOf(false)
+        val progress = mutableStateOf(0.0)
+        compose.setContent {
+            MaterialTheme {
+                TextReaderContent(
+                    bookId = "scroll-actions", title = "Fixture", contents = sample,
+                    progress = progress.value, isFavorite = favorite.value,
+                    onToggleFavorite = { favorite.value = !favorite.value },
+                    onSettingChanged = { _, _ -> }, onProgress = { value, _ -> progress.value = value },
+                    onClose = {}, onAsk = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Show controls", substring = true).performClick()
+        compose.onNodeWithContentDescription("Add to favorites").performClick()
+        compose.onNodeWithContentDescription("Remove from favorites").assertIsDisplayed()
+        compose.onNodeWithText("Next").performClick()
+        compose.waitUntil(5_000) { progress.value > 0 }
+        compose.onNodeWithContentDescription("Reading progress").assertIsDisplayed()
+    }
+
+    @Test fun measuredPagesRetainShortLinesAndEverySourceCharacterAcrossChunks() = kotlinx.coroutines.runBlocking {
+        val text = "First line\nSecond line\n短行🙂\n\n".repeat(2500)
+        val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 26f }
+        val starts = measuredTextPages(text, 400, 200, paint, 7f)
+        assertTrue(starts.size > 1_000)
+        assertEquals(0, starts.first())
+        assertTrue(starts.zipWithNext().all { (a, b) -> b > a && b - a < 80 && !text[b].isLowSurrogate() })
+        assertTrue(text.length - starts.last() < 80)
+    }
+
     @Test fun appearanceIsCollapsedAndBackClosesSheetBeforeBook() {
         val settings = mutableStateOf(TextReaderAppearance())
         val changes = mutableMapOf<String, String>()
@@ -139,6 +171,7 @@ class TextReaderChromeTest {
             }
         }
         awaitHidden()
+        awaitMeasuredPage()
         compose.onNodeWithText("Next").assertDoesNotExist()
         // Find the native page by its text rather than touching the restore button overlay.
         onView(isRoot()).perform(swipeLeft())
@@ -146,12 +179,19 @@ class TextReaderChromeTest {
         var hiddenOffset = 0
         compose.runOnIdle { hiddenOffset = lastOffset }
         compose.onNodeWithText("Show controls", substring = true).performClick()
+        awaitMeasuredPage()
         compose.onNodeWithText("Next").assertIsDisplayed()
         assertVisibleTextContains(hiddenOffset)
     }
 
     private fun awaitHidden() {
         compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithText("Show controls", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun awaitMeasuredPage() {
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithText("Preparing pages…").fetchSemanticsNodes().isEmpty()
+        }
     }
 
     private fun assertVisibleTextContains(offset: Int) {

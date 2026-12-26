@@ -27,6 +27,8 @@ import io.github.haige120.cloudreader.core.application.SyncRequestCoordinator
 import java.awt.FileDialog
 import java.awt.Frame
 import java.nio.file.Path
+import io.github.haige120.cloudreader.core.application.shareQuestion
+import io.github.haige120.cloudreader.core.application.conversationsFor
 import java.util.UUID
 
 class SwingFilePicker : FilePicker {
@@ -37,6 +39,14 @@ class SwingFilePicker : FilePicker {
         }
         return try { dialog.isVisible=true; dialog.files.map { it.toPath() } } finally { dialog.dispose() }
     }
+    fun choosePromptFile(): Path? {
+        val dialog = FileDialog(null as Frame?, "Save question as text", FileDialog.SAVE).apply { file = "Question.txt" }
+        return try {
+            dialog.isVisible = true
+            dialog.files.firstOrNull()?.toPath()
+        } finally { dialog.dispose() }
+    }
+
     override fun pickBook():Path?=pickBooks().firstOrNull()
 }
 
@@ -102,11 +112,11 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
     fun open(book:BookRecord){selected=book;task{repository.opened(book.id)}}
     fun ask(book: BookRecord?, selection: String?, surrounding: String? = null) {
         requestJob?.cancel()
-        val latest = book?.let { source -> chats.firstOrNull { it.bookID.equals(source.id.value, true) } }
+        val latest = book?.let { source -> conversationsFor(chats, source.id.value).firstOrNull() }
         activeId = latest?.id
         contextBook = book
         excerpt = selection?.takeIf(String::isNotBlank)
-        nearby = surrounding?.takeIf(String::isNotBlank)
+        nearby = surrounding
         includeContext = latest?.includeBookContext ?: (book != null)
         draft = ""
         aiError = null
@@ -125,7 +135,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
             try {
                 consentWrite?.join()
                 val prepared = withContext(Dispatchers.IO) {
-                    val result = if (chat.includeBookContext && source != null && chat.bookContext.isNullOrBlank())
+                    val result = if (chat.includeBookContext && source != null && chat.bookContext == null)
                         chat.copy(bookContext = readDesktopBookContext(source)) else chat
                     if (saveQuestion) repository.saveChat(result)
                     result
@@ -138,13 +148,13 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                 }
                 val answer = withContext(Dispatchers.IO) {
                     val profile = settings.profile()
-                    desktopAssistant(profile, settings, secrets).ask(profile, prepared.messages,
+                    desktopAnswer(profile, settings, secrets, prepared.messages,
                         prepared.bookTitle.takeIf { prepared.includeBookContext },
                         prepared.selectedText.takeIf { prepared.includeBookContext },
                         prepared.bookContext.takeIf { prepared.includeBookContext })
                 }
                 val reply = ChatMessage(UUID.randomUUID().toString().uppercase(), "assistant", answer, nowFoundationSeconds())
-                withContext(Dispatchers.IO) { repository.saveChat(prepared.copy(messages = prepared.messages + reply, modifiedAt = nowFoundationSeconds())) }
+                withContext(Dispatchers.IO) { repository.appendReply(prepared.id, reply) }
                 refresh()
                 changes.tryEmit(Unit)
             } catch (cancelled: CancellationException) {
@@ -165,6 +175,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
         val reader=selected
         if(reader!=null){
             DesktopReader(reader,root.resolve("reader-cache"),settings,secrets,appDark,onClose={selected=null;refresh()},
+                onFavorite={ favorite -> task { repository.setFavorite(reader.id, favorite) } },
                 onPosition={fraction,location->task{repository.savePosition(reader.id,fraction,location)}},
                 onAsk={text,surrounding->selected=null;ask(reader,text,surrounding)})
         }else CloudReaderShell(destination,{destination=it},snackbar){when(destination){
@@ -172,12 +183,15 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                 {imports(picker.pickBooks())},{scope.launch{synchronize(SyncTrigger.MANUAL)}},onOpen={portable->byId[portable.id]?.let(::open)},
                 onAsk={portable->ask(byId[portable.id],null)},
                 onFavorite={portable->task{repository.setFavorite(BookId(portable.id),!portable.isBookmarked)}},
+                onRename={ portable, title -> task {
+                    check(repository.rename(BookId(portable.id), title)) { "This book is no longer in your library." }
+                } },
                 onRemove={portable->task{repository.remove(BookId(portable.id))}},
                 cover={portable->byId[portable.id]?.let { desktopCover(it) }})
             AppDestination.ASSISTANT->{
                 val active=chats.firstOrNull{it.id==activeId}
-                val source = contextBook ?: active?.bookID?.let { id -> books.firstOrNull { it.id.value.equals(id, true) } }
-                val fromReader = excerpt != null || nearby != null
+                val source = (contextBook?.id?.value ?: active?.bookID)?.let { id -> books.firstOrNull { it.id.value.equals(id, true) } }
+                val fromReader = contextBook != null
                 val selectedPassage = if (fromReader) excerpt else active?.selectedText
                 val bookText = if (fromReader) nearby else active?.bookContext
                 val preview = listOfNotNull(selectedPassage?.take(110), bookText?.take(125))
@@ -190,11 +204,12 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                         bookID = source?.id?.value, bookTitle = source?.title, createdAt = now, modifiedAt = now)
                     val message = ChatMessage(UUID.randomUUID().toString().uppercase(), "user", question, now)
                     request(chat.copy(messages = chat.messages + message, selectedText = selectedPassage.takeIf { includeContext },
+                        bookTitle = source?.title ?: chat.bookTitle, bookDescription = chat.bookDescription.takeIf { includeContext },
                         bookContext = bookText.takeIf { includeContext }, includeBookContext = includeContext, modifiedAt = now),
                         saveQuestion = true, source = source)
                 }
                 AssistantContent(chats,active,draft,busy,includeContext,preview,aiError,
-                    "${settings.profile().name} · ${settings.profile().model.ifBlank{"Set up a model in Settings"}}",
+                    settings.assistantLabel(),
                     {draft=it},{id->
                         requestJob?.cancel(); activeId=id; contextBook=null; excerpt=null; nearby=null; draft=""; aiError=null
                         includeContext=chats.first{it.id==id}.includeBookContext
@@ -216,6 +231,20 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                     onSend=::send, onCancel={requestJob?.cancel();aiError="Request stopped. You can retry."},
                     onRetry={active?.let{request(it.copy(includeBookContext=includeContext))}},
                     onDelete={active?.let{chat->requestJob?.cancel();task{repository.removeChat(chat.id);withContext(Dispatchers.Main){activeId=null;contextBook=null;excerpt=null;nearby=null;includeContext=false}}}},
+                    bookID = source?.id?.value ?: active?.bookID,
+                    onRead = source?.let { book -> { open(book) } },
+                    shareLabel = "Save question",
+                    onShare = {
+                        val prompt = shareQuestion(draft, active, includeContext, source?.title ?: active?.bookTitle,
+                            active?.bookDescription, selectedPassage, bookText)
+                        if (prompt.isBlank()) scope.launch { snackbar.showSnackbar("Enter a question first.") }
+                        else picker.choosePromptFile()?.let { path ->
+                            task(scheduleSync = false) {
+                                java.nio.file.Files.writeString(path, prompt, java.nio.file.StandardOpenOption.CREATE_NEW)
+                                withContext(Dispatchers.Main) { snackbar.showSnackbar("Question saved.") }
+                            }
+                        }
+                    },
                     composerModifier=Modifier.onPreviewKeyEvent { event ->
                         if (event.isCtrlPressed && event.key == Key.Enter) {
                             if (event.type == KeyEventType.KeyDown) send()
@@ -252,6 +281,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
 }
 
 internal fun saveDesktopSettings(settings:DesktopSettings,secrets:DesktopSecrets,updates:Map<String,String>,passwords:Map<String,String>){
+    if ("ai.localMode" in updates) LocalModel.from { updates[it].orEmpty() }
     val aiUpdates = mutableMapOf<String, String>()
     if ("ai.protocol" in updates || "ai.endpoint" in updates || !passwords["ai.apiKey"].isNullOrBlank()) {
         val previous = settings.profile()
@@ -275,10 +305,10 @@ internal fun saveDesktopSettings(settings:DesktopSettings,secrets:DesktopSecrets
 internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecrets,busy:Boolean=false,
     onConnect:(String,Map<String,String>,Map<String,String>,(Boolean,String)->Unit)->Unit,
     onSave:(Map<String,String>,Map<String,String>,(Boolean,String)->Unit)->Unit){
-    val fields=listOf("app.appearance","ai.webSearch","folder.path","folder.enabled","webdav.url","webdav.user","webdav.enabled","ai.name","ai.protocol","ai.model","ai.endpoint",
+    val fields=listOf("ai.localMode","ai.localModel","ai.localPort","app.appearance","ai.webSearch","folder.path","folder.enabled","webdav.url","webdav.user","webdav.enabled","ai.name","ai.protocol","ai.model","ai.endpoint",
         "credentials.plaintext","googleDrive.clientID","googleDrive.enabled","googleDrive.useCustomCredentials","dropbox.appKey","dropbox.enabled","pcloud.appKey","pcloud.enabled",
         "sftp.enabled","sftp.host","sftp.port","sftp.username","sftp.directory","sftp.hostKey")
-    var values by remember{mutableStateOf(fields.associateWith{settings.get(it,when(it){"app.appearance"->"System";"ai.name"->"My AI";"ai.protocol"->"openAIResponses";"googleDrive.useCustomCredentials"->DesktopOAuth(settings,secrets).useCustomGoogleCredentials().toString();else->""})})}
+    var values by remember{mutableStateOf(fields.associateWith{settings.get(it,when(it){"ai.localPort"->"11434";"app.appearance"->"System";"ai.name"->"My AI";"ai.protocol"->"openAIResponses";"googleDrive.useCustomCredentials"->DesktopOAuth(settings,secrets).useCustomGoogleCredentials().toString();else->""})})}
     var passwords by remember{mutableStateOf(mapOf("ai.apiKey" to "","webdav.password" to "","googleDrive.clientSecret" to "","sftp.password" to ""))}
     var browseModels by remember { mutableStateOf(false) }
     var advancedGoogle by remember{mutableStateOf(false)}
@@ -336,6 +366,15 @@ internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecre
         }
         Text("Dropbox/pCloud registrations must permit a loopback redirect on 127.0.0.1. Authorization opens only when you choose Connect.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         SyncDestinationCard("Folder","Back up to a folder on this computer",values["folder.enabled"]=="true",onSelected={edit("folder.enabled",it.toString())})
+        TextButton(onClick = {
+            val picker = javax.swing.JFileChooser().apply {
+                fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+                dialogTitle = "Choose a sync folder"
+            }
+            if (picker.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                edit("folder.path", picker.selectedFile.absolutePath)
+            }
+        }) { Text("Choose a folder…") }
         OutlinedTextField(values["folder.path"].orEmpty(),{edit("folder.path",it)},label={Text("Folder path")},modifier=Modifier.fillMaxWidth())
         SyncDestinationCard("HTTPS WebDAV","Use your own HTTPS server",values["webdav.enabled"]=="true",onSelected={edit("webdav.enabled",it.toString())})
         listOf("webdav.url" to "HTTPS WebDAV URL","webdav.user" to "WebDAV username").forEach{(key,label)->OutlinedTextField(values[key].orEmpty(),{edit(key,it)},label={Text(label)},modifier=Modifier.fillMaxWidth())}
@@ -357,6 +396,23 @@ internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecre
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Checkbox(values["ai.webSearch"]=="true",{edit("ai.webSearch",it.toString())})
             Text("Allow provider web search")
+        }
+        Text("On-device AI", style = MaterialTheme.typography.titleMedium)
+        Text("Use an installed OpenAI-compatible model server on this computer for chat and translation. Local requests omit your remote API key and web search.")
+        val mode = values["ai.localMode"].orEmpty()
+        listOf("" to "Remote only", "fallback" to "Use a local model when the provider is unreachable",
+            "only" to "Local only").forEach { (id, label) ->
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                RadioButton(selected = mode == id, onClick = { edit("ai.localMode", id) })
+                TextButton(onClick = { edit("ai.localMode", id) }) { Text(label) }
+            }
+        }
+        if (mode.isNotEmpty()) {
+            OutlinedTextField(values["ai.localModel"].orEmpty(), { edit("ai.localModel", it) }, label = { Text("Local model ID") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(values["ai.localPort"].orEmpty(), { edit("ai.localPort", it) }, label = { Text("Port on 127.0.0.1") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("Choose a trusted local server. It receives the question, chat history and any book context you allow.")
         }
         Row{Checkbox(values["credentials.plaintext"]=="true",{edit("credentials.plaintext",it.toString())});Text("Allow plaintext credential fallback on this device")}
         Text("Off by default. Enable only if no OS secret service is available and you accept credentials being readable in your local credential file. Restart after changing this option.",style=MaterialTheme.typography.bodySmall)

@@ -1,0 +1,233 @@
+package io.github.haige120.cloudreader.desktop
+
+import io.github.haige120.cloudreader.core.application.ReadingAppearance
+import io.github.haige120.cloudreader.core.application.resumeReflowPosition
+import io.github.haige120.cloudreader.core.reader.PreparedPublication
+import io.github.haige120.cloudreader.core.reader.ReflowScript
+import javafx.application.Platform
+import javafx.concurrent.Worker
+import javafx.embed.swing.JFXPanel
+import javafx.scene.Scene
+import javafx.scene.web.WebView
+import kotlinx.serialization.json.JsonPrimitive
+import netscape.javascript.JSObject
+import org.jsoup.Jsoup
+import java.io.File
+import java.net.URI
+import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.*
+
+internal data class PublicationLink(val file: File, val chapter: Int?, val fragment: String)
+
+/** Resolve WebKit's absolute URL only within this prepared book, never against the original. */
+internal fun PreparedPublication.resolveLink(url: String): PublicationLink? = runCatching {
+    val uri = URI(url)
+    require(uri.scheme == "file" && uri.rawAuthority == null && uri.query == null)
+    require(!uri.path.startsWith("//") && '\\' !in uri.path)
+    val target = Path.of(URI(url.substringBefore('#'))).normalize()
+    require(target.startsWith(root.toPath().toAbsolutePath().normalize()))
+    val file = target.toFile()
+    require(file.extension.lowercase() in setOf("html", "xhtml", "htm"))
+    val index = chapters.indexOfFirst { it.file.absoluteFile == file }.takeIf { it >= 0 }
+    PublicationLink(file, index, uri.fragment.orEmpty())
+}.getOrNull()
+
+internal fun PublicationLink.noteText(): String {
+    val body = Jsoup.parse(file, "UTF-8").body()
+    val target = fragment.takeIf { it.isNotBlank() }?.let(body::getElementById)
+    return (target?.text()?.ifBlank { target.parent()?.text() } ?: body.text()).take(18_000)
+}
+
+/** JavaFX owns the WebView, Swing owns the reader state, and the worker only reads prepared HTML. */
+internal class ReflowDesktopHost(
+    private val book: BookRecord,
+    private val publication: PreparedPublication,
+    private val status: (String) -> Unit,
+    private val position: (Double, String) -> Unit,
+    private val toggle: () -> Unit,
+    private val actions: ReaderActions = ReaderActions(),
+) : DesktopReaderHost {
+    private val panel = JFXPanel()
+    override val component: JComponent get() = panel
+    private var web: WebView? = null
+    private val portable = resumeReflowPosition(book.progress, publication.chapters.size)
+    private val local = book.localLocation?.split(':')?.takeIf { it.first() == "reflow" }
+    @Volatile var chapterIndex = local?.getOrNull(1)?.toIntOrNull()?.takeIf { it in publication.chapters.indices } ?: portable.first
+        private set
+    private var fraction = local?.getOrNull(2)?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 } ?: portable.second
+    private var sourceAnchor = if (book.format == BookFormat.TXT)
+        book.localLocation?.removePrefix("txt:")?.toIntOrNull() ?: book.textOffset.takeIf { it > 0 }
+        else local?.getOrNull(3)?.toIntOrNull()
+    private var pendingFragment: String? = null
+    @Volatile private var currentAppearance = ReadingAppearance()
+    private var loaded = false
+    private val closed = AtomicBoolean(false)
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "CloudReader excerpts").apply { isDaemon = true } }
+    val bridge = Bridge()
+    init {
+        Platform.setImplicitExit(false)
+        Platform.runLater {
+            if (closed.get()) return@runLater
+            val view = WebView()
+            web = view
+            view.engine.setCreatePopupHandler { null }
+            view.engine.setConfirmHandler { false }
+            view.isContextMenuEnabled = false
+            view.setOnContextMenuRequested { event ->
+                event.consume()
+                val text = highlighted()
+                if (text.isNotBlank()) {
+                    val x = event.x.toInt()
+                    val y = event.y.toInt()
+                    swing {
+                        if (panel.isShowing) JPopupMenu().apply {
+                            add("Copy").addActionListener { copyPassage(text) }
+                            add("Ask AI").addActionListener { selection { _, nearby -> actions.ask(text, nearby) } }
+                            add("Translate").addActionListener { actions.translate(text) }
+                        }.show(panel, x, y)
+                    }
+                }
+            }
+            view.engine.loadWorker.stateProperty().addListener { _, _, state ->
+                if (closed.get()) return@addListener
+                if (state == Worker.State.FAILED) swing { actions.failed("This chapter couldn’t be opened.") }
+                if (state == Worker.State.SUCCEEDED && isCurrentChapter(view.engine.location)) {
+                    val window = view.engine.executeScript("window") as JSObject
+                    window.setMember("nativeReader", bridge)
+                    view.engine.executeScript(ReflowScript.script)
+                    loaded = true
+                    configure()
+                    restore()
+                }
+            }
+            view.engine.locationProperty().addListener { _, _, location ->
+                if (location.isNotEmpty() && location != "about:blank" && !isCurrentChapter(location))
+                    view.engine.loadWorker.cancel()
+            }
+            panel.scene = Scene(view)
+            load()
+        }
+    }
+    private fun isCurrentChapter(url: String) =
+        publication.resolveLink(url)?.file == publication.chapters[chapterIndex].file.absoluteFile
+    private fun swing(block: () -> Unit) = SwingUtilities.invokeLater { if (!closed.get()) block() }
+    private fun load() {
+        loaded = false
+        lastPage = false
+        web?.engine?.load(publication.chapters[chapterIndex].file.toURI().toASCIIString())
+    }
+    private fun restore() {
+        val fragment = pendingFragment
+        pendingFragment = null
+        // Image-only pages have no usable text anchor, even when well past the cover.
+        val anchor = sourceAnchor?.takeIf { it > 0 || fraction == 0.0 }
+        web?.engine?.executeScript(when {
+            fragment != null -> "reader.restoreFragment(${JsonPrimitive(fragment)})"
+            anchor != null -> "reader.restoreSource($anchor)"
+            else -> "reader.restore($fraction)"
+        })
+    }
+    private fun navigate(index: Int, target: Double, fragment: String? = null) {
+        if (closed.get() || index !in publication.chapters.indices) return
+        val sameChapter = index == chapterIndex
+        sourceAnchor = null
+        fraction = target
+        pendingFragment = fragment?.takeIf { it.isNotEmpty() }
+        chapterIndex = index
+        if (sameChapter && loaded) restore() else load()
+    }
+    fun openChapter(index: Int) = Platform.runLater { navigate(index, 0.0) }
+    override fun seek(progress: Double) {
+        val (index, target) = resumeReflowPosition(progress, publication.chapters.size)
+        Platform.runLater { navigate(index, target) }
+    }
+    private fun configure() {
+        val p = currentAppearance.validated()
+        val bg = p.paperColor()
+        val fg = if (p.theme == "Custom") p.customForeground else if (p.theme == "Dark") "#eee9df" else "#292621"
+        val font = when (p.family) { "Mono" -> "monospace"; "Sans" -> "sans-serif"; else -> "serif" }
+        web?.engine?.executeScript("reader.configure(${p.fontSize},'$font','$bg','$fg','${p.layout.name}')")
+    }
+    override fun next() = Platform.runLater { if (loaded) web?.engine?.executeScript("reader.turn(1)") }
+    override fun previous() = Platform.runLater { if (loaded) web?.engine?.executeScript("reader.turn(-1)") }
+    override fun appearance(value: ReadingAppearance) {
+        if (value != currentAppearance) {
+            currentAppearance = value
+            Platform.runLater { if (loaded) configure() }
+        }
+    }
+    private fun highlighted() = web?.engine?.takeIf { loaded }
+        ?.executeScript("String(getSelection()).trim().slice(0,18000)")?.toString().orEmpty()
+    override fun selectedText(callback: (String) -> Unit) = Platform.runLater {
+        val text = highlighted()
+        swing { callback(text) }
+    }
+    override fun selection(callback: (String, String) -> Unit) = Platform.runLater {
+        if (closed.get()) return@runLater
+        val selected = highlighted()
+        val nearby = web?.engine?.takeIf { loaded }?.executeScript("reader.nearby()")?.toString().orEmpty()
+        val previous = if (fraction == 0.0) publication.chapters.getOrNull(chapterIndex - 1) else null
+        val next = if (fraction >= .9999 || lastPage) publication.chapters.getOrNull(chapterIndex + 1) else null
+        worker.execute {
+            val context = listOfNotNull(
+                previous?.let { adjacentText(it.file, true) },
+                nearby.take(11_800),
+                next?.let { adjacentText(it.file, false) }
+            ).joinToString("\n\n")
+            swing { callback(selected, context) }
+        }
+    }
+    private fun adjacentText(file: File, previous: Boolean): String? = runCatching {
+        val text = Jsoup.parse(file, "UTF-8").body().text().ifBlank { return null }
+        if (previous) "Previous chapter ending\n${text.takeLast(3000)}"
+        else "Next chapter opening\n${text.take(3000)}"
+    }.getOrNull()
+    override fun close() {
+        closed.set(true)
+        Platform.runLater { worker.shutdownNow(); web?.engine?.load(null); panel.scene = null; web = null }
+    }
+    private var lastPage = false
+    inner class Bridge {
+        fun location(value: Double, page: Int, pages: Int, anchor: Int) {
+            if (!loaded || !value.isFinite()) return
+            sourceAnchor = anchor
+            fraction = value.coerceIn(0.0, 1.0)
+            val part = chapterIndex
+            val progress = (part + fraction) / publication.chapters.size
+            val spread = currentAppearance.columns(web?.width?.toInt() ?: 0) == 2 && page < pages
+            lastPage = page + (if (spread) 1 else 0) >= pages
+            val caption = if (spread) "Pages $page–${page + 1} of $pages" else "Page $page of $pages"
+            val locator = if (book.format == BookFormat.TXT) "txt:$anchor" else "reflow:$part:$fraction:$anchor"
+            swing {
+                if (part == chapterIndex) {
+                    status("${publication.chapters[part].title} · $caption")
+                    position(progress, locator)
+                }
+            }
+        }
+        fun boundary(direction: Int) {
+            if (direction == -1 || direction == 1) {
+                val index = chapterIndex + direction
+                Platform.runLater { navigate(index, if (direction > 0) 0.0 else 1.0) }
+            }
+        }
+        fun chapterLink(absoluteUrl: String) {
+            if (closed.get()) return
+            val link = publication.resolveLink(absoluteUrl) ?: return
+            val destination = link.chapter
+            if (destination != null) Platform.runLater { navigate(destination, 0.0, link.fragment) }
+            else worker.execute {
+                val text = runCatching { link.noteText() }.getOrNull()?.takeIf { it.isNotBlank() }
+                swing { actions.note(text ?: "This note couldn’t be opened.") }
+            }
+        }
+        fun tap() = swing(toggle)
+    }
+}
+
+internal fun copyPassage(text: String) {
+    if (text.isNotBlank()) java.awt.Toolkit.getDefaultToolkit().systemClipboard
+        .setContents(java.awt.datatransfer.StringSelection(text), null)
+}

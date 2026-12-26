@@ -1,11 +1,34 @@
 package io.github.haige120.cloudreader
 
+import io.github.haige120.cloudreader.domain.BookRecord
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** Readers follow the durable library favorite even after another screen or sync changes it. */
+internal fun CloudReaderApp.readerFavorite(book: BookRecord) = library.books
+    .map { books -> books.firstOrNull { it.id == book.id }?.isBookmarked ?: book.isBookmarked }
+    .distinctUntilChanged()
+
+internal data class PdfPageRange(val first: Int, val last: Int, val count: Int) {
+    val progress: Double get() = (last + 1.0) / count
+    val label: String get() = if (first == last) "${first + 1} / $count" else "${first + 1}–${last + 1} / $count"
+}
+
+internal fun pdfPageRange(page: Int, count: Int, columns: Int): PdfPageRange {
+    require(count > 0 && columns in 1..2)
+    val first = page.coerceIn(0, count - 1) / columns * columns
+    return PdfPageRange(first, minOf(count - 1, first + columns - 1), count)
+}
+
+/** Seek addresses the start of a page. Saved progress describes its one-based end. */
+internal fun seekPdfPage(value: Double, count: Int, columns: Int): Int =
+    pdfPageRange((value.coerceIn(0.0, 1.0) * count).toInt(), count, columns).first
 
 /** UTF-16 offsets use the same indexing convention as Android TextView and Kotlin String. */
 internal fun validTextOffset(localLocation: String?, textLength: Int): Int? {
@@ -80,4 +103,15 @@ internal class ReaderSession(
             }
         }
     }
+}
+
+internal data class ReflowPosition(val chapter: Int, val fraction: Double, val sourceAnchor: Int?)
+
+internal fun reflowPosition(location: String?, chapterCount: Int): ReflowPosition? {
+    val parts = location?.split(':') ?: return null
+    if (parts.size !in 3..4 || parts[0] != "reflow") return null
+    val chapter = parts[1].toIntOrNull()?.takeIf { it in 0 until chapterCount } ?: return null
+    val fraction = parts[2].toDoubleOrNull()?.takeIf { it in 0.0..1.0 } ?: return null
+    val anchor = if (parts.size == 3) null else parts[3].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+    return ReflowPosition(chapter, fraction, anchor)
 }

@@ -6,6 +6,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PresentationTest {
+
+    @Test fun openingAnOlderBookDoesNotMoveItsShelfEntry() {
+        val first = book("first", 100.0).copy(addedAt = 2.0)
+        val second = book("second", 200.0).copy(addedAt = 1.0)
+        val state = LibraryPresentation(listOf(second, first))
+        assertEquals("second", state.continuing?.id)
+        assertEquals(listOf(first, second), state.ordered)
+        assertTrue(nextBookRevision(400.0, 300.0) > 400.0)
+    }
+
+    @Test fun historyScopesByBookAndSharingHonorsTheCurrentDraftAndConsent() {
+        val chat = io.github.haige120.cloudreader.core.model.ChatRecord("1", "Question", listOf(
+            io.github.haige120.cloudreader.core.model.ChatMessage("m1", "user", "old question", 1.0),
+            io.github.haige120.cloudreader.core.model.ChatMessage("m2", "assistant", "private reply", 2.0)
+        ), bookID = "BookA", selectedText = "stale selection", modifiedAt = 2.0)
+        val chats = listOf(chat, chat.copy(id = "2", bookID = "BookB", modifiedAt = 3.0))
+        assertEquals(listOf(chat), conversationsFor(chats, "booka"))
+        assertEquals("2", conversationsFor(chats, null).first().id)
+        assertEquals("old question", shareQuestion("", chat, false, "Title", "about", "selection", "context"))
+        assertEquals("new question", shareQuestion(" new question ", chat, false, "Title", null, null, null))
+        assertEquals("Book: Title\n\nSelected passage:\nvisible\n\nQuestion:\nnew question",
+            shareQuestion("new question", chat, true, "Title", null, "visible", null))
+    }
+
     @Test fun portablePdfResumeMatchesAppleAndAndroidPageFractions(){
         assertEquals(0,resumePdfPage(0.0,5));assertEquals(0,resumePdfPage(.2,5))
         assertEquals(3,resumePdfPage(.8,5));assertEquals(4,resumePdfPage(1.0,5))

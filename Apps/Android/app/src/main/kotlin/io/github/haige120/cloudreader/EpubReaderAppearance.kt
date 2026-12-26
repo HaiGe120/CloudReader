@@ -95,6 +95,8 @@ internal data class EpubReaderAppearance(
             fontSize = readiumFontSize,
             // Readium requires this to be false for typography to override publisher styles.
             publisherStyles = false,
+            paragraphIndent = 0.0,
+            lineHeight = 1.5,
             backgroundColor = Color(palette.background),
             textColor = Color(palette.foreground),
             theme = when (palette.theme) {

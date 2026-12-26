@@ -19,6 +19,7 @@ import androidx.pdf.selection.model.TextSelection
 import androidx.pdf.selection.Selection
 import androidx.pdf.view.PdfView
 import androidx.pdf.viewer.fragment.PdfViewerFragment
+import io.github.haige120.cloudreader.core.application.resumePdfPage
 import io.github.haige120.cloudreader.domain.BookRecord
 import io.github.haige120.cloudreader.data.toDomain
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,10 @@ class PdfReaderActivity : FragmentActivity() {
     private lateinit var chrome: NativeReaderChrome
     private lateinit var contentTaps: ReaderContentTapObserver
     private var visiblePage = 0
+    private var totalPages = 0
+    private var appearance = EpubReaderAppearance(layout = "facing")
+    private var appearanceDialog: android.app.Dialog? = null
+    private var appTheme: String? = null
     private var translationEnabled = false
     private var documentView: PdfView? = null
 
@@ -47,6 +52,7 @@ class PdfReaderActivity : FragmentActivity() {
             },
             canFinishTap = { !isFinishing && !isDestroyed && documentView != null && documentView?.currentSelection == null },
             onTap = { chrome.toggleControls() },
+            onHorizontalSwipe = { if (appearance.layout != "scroll" && documentView?.canScrollHorizontally(it) != true) turnPage(it) },
         )
         setContentView(chrome.root)
 
@@ -55,29 +61,70 @@ class PdfReaderActivity : FragmentActivity() {
             val resolved = (application as CloudReaderApp).database.libraryDao().book(id)?.toDomain()
             if (resolved == null) { finish(); return@launch }
             val prefs = (application as CloudReaderApp).preferences
-            val palette = EpubReaderAppearance.fromSettings(EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
+            appTheme = prefs.get("app.appearance")
+            appearance = EpubReaderAppearance.fromSettings(EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
                 prefs.get(key)?.let { key to it }
-            }.toMap()).palette(when (prefs.get("app.appearance")) {
-                "dark" -> true
-                "light" -> false
-                else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
-            })
-            chrome.setReadingColors(palette.background, palette.foreground, palette.muted)
+            }.toMap() + (EpubReaderAppearance.LAYOUT_KEY to (prefs.get(PDF_LAYOUT_KEY) ?: "facing")))
+            applyAppearance()
+            chrome.setAppearanceAction {
+                appearanceDialog?.dismiss()
+                appearanceDialog = showEpubAppearanceDialog(this@PdfReaderActivity, appearance, showTypography = false) { key, value ->
+                    appearance = appearance.updated(key, value)
+                    applyAppearance()
+                    lifecycleScope.launch {
+                        prefs.set(if (key == EpubReaderAppearance.LAYOUT_KEY) PDF_LAYOUT_KEY else key, value)
+                    }
+                }
+            }
+            chrome.bindFavorite(application as CloudReaderApp, resolved)
             book = resolved
             translationEnabled = (application as CloudReaderApp).preferences.getBool("reader.translateWords")
             onSelection(null)
             chrome.setTitle(book.title)
-            chrome.setProgress("${(book.progress * 100).toInt().coerceIn(0, 100)}%")
+            if (totalPages == 0) chrome.setProgress("${(book.progress * 100).toInt().coerceIn(0, 100)}%")
             val file = (application as CloudReaderApp).library.fileFor(book)
             if (file == null) { chrome.showError("The local PDF file is missing."); return@launch }
             (application as CloudReaderApp).library.opened(book)
-            if (savedInstanceState == null) {
+            if (supportFragmentManager.findFragmentByTag(PDF_TAG) == null && !supportFragmentManager.isStateSaved) {
                 supportFragmentManager.commit {
                     setReorderingAllowed(true)
                     add(R.id.pdf_viewer_container, CloudPdfFragment.newInstance(Uri.fromFile(file), book.id, book.progress), PDF_TAG)
                 }
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAppearance()
+    }
+
+    override fun onDestroy() {
+        appearanceDialog?.dismiss()
+        super.onDestroy()
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
+    private fun applyAppearance() {
+        val palette = appearance.palette(when (appTheme) {
+            "dark" -> true
+            "light" -> false
+            else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        })
+        chrome.setReadingColors(palette.background, palette.foreground, palette.muted)
+        documentView?.let { viewer ->
+            viewer.setBackgroundColor(palette.background)
+            val columns = if (appearance.layout == "facing" && resources.configuration.screenWidthDp >= 700) 2 else 1
+            if (viewer.pagesPerRow != columns) {
+                viewer.pagesPerRow = columns
+            }
+        }
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
+    private fun turnPage(direction: Int) {
+        val viewer = documentView ?: return
+        if (totalPages > 0) viewer.scrollToPage(pdfPageRange(visiblePage + direction * viewer.pagesPerRow, totalPages, viewer.pagesPerRow).first)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -92,12 +139,15 @@ class PdfReaderActivity : FragmentActivity() {
 
     internal fun onPdfViewCreated(pdfView: PdfView) {
         documentView = pdfView
+        applyAppearance()
     }
 
     internal fun onPdfViewDestroyed() {
         documentView = null
+        totalPages = 0
     }
 
+    @OptIn(ExperimentalPdfApi::class)
     internal fun onSelection(text: String?) {
         runOnUiThread {
             selectedText = text.orEmpty().take(18_000)
@@ -106,12 +156,13 @@ class PdfReaderActivity : FragmentActivity() {
                 val document = documentView?.pdfDocument
                 val selection = selectedText
                 val page = visiblePage
+                val lastPage = if (totalPages > 0) pdfPageRange(page, totalPages, documentView?.pagesPerRow ?: 1).last else page
                 lifecycleScope.launch {
                     val nearby = if (document == null) null else kotlinx.coroutines.withContext(Dispatchers.IO) {
                         runCatching { buildString {
-                            for (index in maxOf(0, page - 1)..minOf(document.pageCount - 1, page + 1)) {
+                            for (index in maxOf(0, page - 1)..minOf(document.pageCount - 1, lastPage + 1)) {
                                 val lines = document.getPageContent(index)?.textContents.orEmpty()
-                                var remaining = 6000
+                                var remaining = if (page == lastPage) 6000 else 4500
                                 for (line in lines) {
                                     val part = line.text.take(remaining)
                                     append(part).append(' ')
@@ -131,10 +182,17 @@ class PdfReaderActivity : FragmentActivity() {
         }
     }
 
-    internal fun onPage(page: Int, count: Int) {
+    @OptIn(ExperimentalPdfApi::class)
+    internal fun onPage(range: PdfPageRange) {
         runOnUiThread {
-            visiblePage = page
-            if (::chrome.isInitialized) chrome.setProgress("${page + 1} / $count", "Page ${page + 1} of $count")
+            val viewer = documentView ?: return@runOnUiThread
+            visiblePage = range.first
+            totalPages = range.count
+            val description = if (range.first == range.last) "Page ${range.first + 1}" else "Pages ${range.first + 1} to ${range.last + 1}"
+            chrome.setProgress(range.label, "$description of ${range.count}")
+            chrome.setNavigation(range.progress, range.first > 0, range.last + 1 < range.count, ::turnPage) {
+                viewer.scrollToPage(seekPdfPage(it, range.count, viewer.pagesPerRow))
+            }
         }
     }
 
@@ -165,6 +223,7 @@ class PdfReaderActivity : FragmentActivity() {
         const val EXTRA_BOOK_ID = "book_id"
         const val EXTRA_SELECTED_TEXT = "selected_text"
         private const val PDF_TAG = "cloudreader_pdf"
+        private const val PDF_LAYOUT_KEY = "reader.pdf.layout"
         private const val STATE_CONTROLS_VISIBLE = "reader_controls_visible"
         private const val PDF_CONTEXT_LIMIT = 18_000
         fun pdfContextFile(context: android.content.Context, bookID: String): File = File(File(context.noBackupFilesDir, "pdf-context"), "$bookID.txt")
@@ -185,17 +244,24 @@ class CloudPdfFragment : PdfViewerFragment() {
     }
 
     private var pageCount = 0
-    private var latestPage: Int? = null
+    private var latestRange: PdfPageRange? = null
+    private var restoredPage: Int? = null
     private var readerSession: ReaderSession? = null
     private var activePdfView: PdfView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restoredPage = savedInstanceState?.getInt("pdf.page", -1)?.takeIf { it >= 0 }
         // The AndroidX setter starts loading through a fragment ViewModel. It is only safe
         // after attachment; keep the URI in arguments until this lifecycle callback.
         if (documentUri == null) {
             documentUri = BundleCompat.getParcelable(requireArguments(), ARG_DOCUMENT_URI, Uri::class.java)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        (latestRange?.first ?: restoredPage)?.let { outState.putInt("pdf.page", it) }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onGetLayoutInflater(savedInstanceState: Bundle?): LayoutInflater {
@@ -221,10 +287,8 @@ class CloudPdfFragment : PdfViewerFragment() {
 
     private fun checkpointLatestProgress() {
         val session = readerSession ?: return
-        val page = latestPage ?: return
-        val count = pageCount
-        if (count <= 0) return
-        session.checkpoint((page + 1.0) / count, "pdf:$page")
+        val range = latestRange ?: return
+        session.checkpoint(range.progress, "pdf:${range.first}")
     }
 
     private fun createReaderSession(app: CloudReaderApp) {
@@ -241,8 +305,6 @@ class CloudPdfFragment : PdfViewerFragment() {
         (activity as? PdfReaderActivity)?.onPdfViewCreated(pdfView)
         val app = activity?.application as? CloudReaderApp ?: return
         if (bookID.isNotBlank() && readerSession == null) createReaderSession(app)
-        val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
-        pdfView.pagesPerRow = if (widthDp >= 700f) 2 else 1
         pdfView.addOnSelectionChangedListener(object : PdfView.OnSelectionChangedListener {
             override fun onSelectionChanged(newSelection: Selection?) {
                 (activity as? PdfReaderActivity)?.onSelection((newSelection as? TextSelection)?.text?.toString())
@@ -251,26 +313,43 @@ class CloudPdfFragment : PdfViewerFragment() {
         pdfView.addOnViewportChangedListener(object : PdfView.OnViewportChangedListener {
             override fun onViewportChanged(firstVisiblePage: Int, visiblePagesCount: Int, pageLocations: SparseArray<RectF>, zoomLevel: Float) {
                 val count = pageCount
-                if (count > 0) {
-                    (activity as? PdfReaderActivity)?.onPage(firstVisiblePage, count)
-                    latestPage = firstVisiblePage.coerceIn(0, count - 1)
+                if (count > 0 && visiblePagesCount > 0 && firstVisiblePage in 0 until count && activePdfView === pdfView) {
+                    // Ignore a sliver of the preceding page when saving a position or taking AI context.
+                    var page = firstVisiblePage
+                    var bestHeight = 0f
+                    for (i in 0 until pageLocations.size()) {
+                        val index = pageLocations.keyAt(i)
+                        if (index !in firstVisiblePage until minOf(count, firstVisiblePage + visiblePagesCount)) continue
+                        val rect = pageLocations.valueAt(i)
+                        val height = minOf(pdfView.height.toFloat(), rect.bottom) - maxOf(0f, rect.top)
+                        if (height > bestHeight) {
+                            page = index
+                            bestHeight = height
+                        }
+                    }
+                    val range = pdfPageRange(page, count, pdfView.pagesPerRow)
+                    (activity as? PdfReaderActivity)?.onPage(range)
+                    latestRange = range
                     checkpointLatestProgress()
                 }
             }
         })
     }
 
+    @OptIn(ExperimentalPdfApi::class)
     override fun onLoadDocumentSuccess(document: PdfDocument) {
         super.onLoadDocumentSuccess(document)
         pageCount = document.pageCount
-        val initialPage = (initialProgress * pageCount).let { kotlin.math.ceil(it).toInt() - 1 }.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        if (pageCount <= 0) return
+        val initialPage = restoredPage ?: latestRange?.first ?: resumePdfPage(initialProgress, pageCount)
+        restoredPage = null
         // Use the view supplied by the public callback; the fragment's getter is restricted.
         activePdfView?.let { viewer ->
             // AndroidX calls this before assigning the document and making PdfView visible.
             // A queued message can precede layout and request zero-size bitmaps.
             viewer.doOnNextLayout {
                 if (activePdfView === viewer && viewer.width > 0 && viewer.height > 0 && viewer.pdfDocument === document) {
-                    viewer.scrollToPage(initialPage)
+                    viewer.scrollToPage(pdfPageRange(initialPage, pageCount, viewer.pagesPerRow).first)
                 }
             }
         }

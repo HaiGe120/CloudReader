@@ -4,6 +4,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.text.style.TextOverflow
+import io.github.haige120.cloudreader.core.application.conversationsFor
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -21,22 +24,33 @@ fun AssistantContent(chats: List<ChatRecord>, active: ChatRecord?, draft: String
     onDraft: (String) -> Unit, onSelect: (String) -> Unit, onNew: () -> Unit,
     onConsent: (Boolean) -> Unit, onSend: () -> Unit, onCancel: () -> Unit, onRetry: () -> Unit,
     onDelete: () -> Unit, onShare: (() -> Unit)? = null, keyboardSend: Boolean = false,
-    composerModifier: Modifier = Modifier) {
+    composerModifier: Modifier = Modifier, bookID: String? = null, onRead: (() -> Unit)? = null,
+    shareLabel: String = "Share") {
     var deleting by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var historyOpen by remember { mutableStateOf(false) }
+    var allBooks by remember(bookID) { mutableStateOf(false) }
+    val history = remember(chats, bookID, allBooks) { conversationsFor(chats, bookID.takeUnless { allBooks }) }
+    val messages = rememberLazyListState()
+    LaunchedEffect(active?.id, active?.messages?.size, busy) {
+        val count = active?.messages.orEmpty().size
+        if (count > 0) messages.scrollToItem(count - 1)
+    }
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Ask CloudReader", fontFamily = FontFamily.Serif, fontSize = 28.sp)
-                Text(profileLabel, style = MaterialTheme.typography.labelMedium)
+                Text("Ask CloudReader", fontFamily = FontFamily.Serif, fontSize = 24.sp)
+                Text(profileLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            onShare?.let { TextButton(onClick = it) { Text("Share") } }
-            TextButton(onClick = onNew) { Text("New") }
+            onRead?.let { TextButton(onClick = it) { Text("Read") } }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = onNew, enabled = !busy) { Text("New") }
+            TextButton(onClick = { historyOpen = true }, enabled = !busy) { Text("History (${history.size})") }
+            onShare?.let { TextButton(onClick = it) { Text(shareLabel) } }
             if (active != null) TextButton(onClick = { deleting = true }) { Text("Delete") }
         }
-        if (chats.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            chats.forEach { chat -> TextButton(onClick = { onSelect(chat.id) }) { Text(chat.title.take(30)) } }
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = messages, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (active?.messages.isNullOrEmpty()) item {
                 Column(Modifier.padding(vertical = 36.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("What are you reading today?", fontFamily = FontFamily.Serif, fontSize = 24.sp)
@@ -61,19 +75,20 @@ fun AssistantContent(chats: List<ChatRecord>, active: ChatRecord?, draft: String
             }
             if (busy) item { CircularProgressIndicator() }
         }
+        val keyboardVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
         if (contextPreview != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(includeContext, onCheckedChange = onConsent)
+                Checkbox(includeContext, onCheckedChange = onConsent, enabled = !busy)
                 Column(Modifier.weight(1f)) {
                     Text("Include selected passage or book text")
                     Text("Sent only with consent · up to 18,000 characters · saved with this chat and synced", style = MaterialTheme.typography.labelSmall)
                 }
             }
-            Text(contextPreview.take(240), style = MaterialTheme.typography.bodySmall, maxLines = 3)
+            if (includeContext && !keyboardVisible) Text(contextPreview.take(240), style = MaterialTheme.typography.bodySmall,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3) }
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-        val keyboardVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
         if (keyboardSend && keyboardVisible) TextButton(onClick = { keyboard?.hide() }) { Text("Hide keyboard") }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(draft, onDraft, label = { Text("Ask a question") }, modifier = composerModifier.weight(1f), maxLines = 5, enabled = !busy,
@@ -87,6 +102,27 @@ fun AssistantContent(chats: List<ChatRecord>, active: ChatRecord?, draft: String
             }
         }
     }
+    if (historyOpen) AlertDialog(onDismissRequest = { historyOpen = false }, title = { Text("Conversation history") },
+        text = {
+            Column {
+                if (bookID != null) Row {
+                    FilterChip(selected = !allBooks, onClick = { allBooks = false }, label = { Text("This book") })
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(selected = allBooks, onClick = { allBooks = true }, label = { Text("All chats") })
+                }
+                if (history.isEmpty()) Text("No saved conversations yet.")
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(history, key = { it.id }) { chat ->
+                        TextButton(onClick = { historyOpen = false; onSelect(chat.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                chat.bookTitle?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { historyOpen = false }) { Text("Done") } })
     if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Delete conversation?") },
         text = { Text("Its deletion will sync to your selected destinations.") },
         confirmButton = { TextButton(onClick = { deleting = false; onDelete() }) { Text("Delete") } },

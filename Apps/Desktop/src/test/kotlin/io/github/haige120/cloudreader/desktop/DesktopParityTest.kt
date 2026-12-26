@@ -16,6 +16,44 @@ import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
 
 class DesktopParityTest {
+
+    @Test fun renameSurvivesReloadAndPreservesBytesProgressFavoriteAndWireIdentity() {
+        val repository = FileLibraryRepository(folder.root.toPath())
+        val original = folder.newFile("start.txt").apply { writeText("Original source") }
+        val book = (repository.importBook(original.toPath()) as ImportResult.Imported).book
+        repository.savePosition(book.id, .6, "txt:9")
+        repository.setFavorite(book.id, true)
+        val previous = repository.manifest().books.single()
+        assertFalse(repository.rename(book.id, "  "))
+        assertTrue(repository.rename(book.id, "  A new title  "))
+        val restored = FileLibraryRepository(folder.root.toPath())
+        val saved = restored.books().single()
+        assertEquals("A new title", saved.title)
+        assertEquals("txt:9", saved.localLocation)
+        assertTrue(saved.isFavorite)
+        assertEquals(book.sourcePath, saved.sourcePath)
+        assertEquals("Original source", original.readText())
+        val latest = restored.manifest().books.single()
+        assertEquals(previous.sha256, latest.sha256)
+        assertEquals(previous.book.id, latest.book.id)
+        assertTrue(latest.book.modifiedAt > previous.book.modifiedAt)
+        restored.remove(book.id)
+        assertFalse(restored.rename(book.id, "Already deleted"))
+    }
+
+    @Test fun replyUsesTheLatestTranscriptAndCannotRestoreADeletedChat() {
+        val repository = FileLibraryRepository(folder.root.toPath())
+        val id = canonicalUUID(newBookId().value)
+        val reply = ChatMessage(canonicalUUID(newBookId().value), "assistant", "latest", 2.0)
+        repository.saveChat(ChatRecord(id, "Question", messages = listOf(reply.copy(id = canonicalUUID(newBookId().value), text = "intervening"))))
+        repository.appendReply(id, reply)
+        repository.appendReply(id, reply)
+        assertEquals(listOf("intervening", "latest"), repository.chats().single().messages.map { it.text })
+        repository.removeChat(id)
+        repository.appendReply(id, reply)
+        assertTrue(repository.chats().isEmpty())
+    }
+
     @Rule @JvmField val folder = TemporaryFolder()
 
     @Test fun comicAndPdfCoversFitTheShelfThumbnail() {

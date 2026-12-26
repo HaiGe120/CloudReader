@@ -5,14 +5,20 @@ import android.content.res.Configuration
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import io.github.haige120.cloudreader.domain.BookRecord
+import io.github.haige120.cloudreader.core.reader.EpubFormatting
 import io.github.haige120.cloudreader.data.toDomain
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Layout
 import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.Publication
+import org.readium.r2.shared.publication.services.locateProgression
+import org.readium.r2.shared.util.Try
+import org.readium.r2.shared.util.resource.TransformingContainer
+import org.readium.r2.shared.util.resource.map
 import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.streamer.PublicationOpener
@@ -24,6 +30,7 @@ class EpubReaderActivity : AppCompatActivity() {
     private val app get() = application as CloudReaderApp
     private lateinit var chrome: NativeReaderChrome
     private var book: BookRecord? = null
+    private var openedPublication: Publication? = null
     private var readerHost: EpubReaderHost? = null
     private var readerSession: ReaderSession? = null
     private var restoredLocator: String? = null
@@ -49,6 +56,7 @@ class EpubReaderActivity : AppCompatActivity() {
                     app.library.progress(current, progress, location)
                 })
                 chrome.setTitle(result.title)
+                chrome.bindFavorite(app, result)
                 chrome.setProgress("${(result.progress * 100).toInt().coerceIn(0, 100)}%")
                 app.library.opened(result)
                 openPublication(result, containerId)
@@ -65,20 +73,24 @@ class EpubReaderActivity : AppCompatActivity() {
         val httpClient = DefaultHttpClient()
         val assetRetriever = AssetRetriever(contentResolver, httpClient)
         val opener = PublicationOpener(
-            DefaultPublicationParser(this@EpubReaderActivity, httpClient, assetRetriever, null)
+            DefaultPublicationParser(this@EpubReaderActivity, httpClient, assetRetriever, null),
+            onCreatePublication = { applyReaderFormatting() },
         )
         val assetResult = assetRetriever.retrieve(file)
         val asset = assetResult.getOrNull() ?: error("Could not open this EPUB: ${assetResult.failureOrNull()}")
         val publicationResult = opener.open(asset, allowUserInteraction = false)
         val publication = publicationResult.getOrNull() ?: error("Could not read this EPUB: ${publicationResult.failureOrNull()}")
-        val savedLocator = restoredLocator?.let { raw -> runCatching { Locator.fromJSON(org.json.JSONObject(raw)) }.getOrNull() }
+        val local = restoredLocator?.let { raw -> runCatching { Locator.fromJSON(org.json.JSONObject(raw)) }.getOrNull() }
             ?: book.localLocation?.takeIf { it.startsWith("readium:") }
             ?.removePrefix("readium:")
             ?.let { raw -> runCatching { Locator.fromJSON(org.json.JSONObject(raw)) }.getOrNull() }
+        val savedLocator = local?.takeIf { publication.linkWithHref(it.href) != null }
+            ?: book.progress.takeIf { it.isFinite() && it > 0.0 }?.let { publication.locateProgression(it.coerceAtMost(1.0)) }
         val settings = EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
             app.preferences.get(key)?.let { key to it }
         }.toMap()
         withContext(Dispatchers.Main) {
+            openedPublication = publication
             readerHost = EpubReaderHost(
                 this@EpubReaderActivity, chrome, containerId,
                 onSettingChanged = { key, value -> app.preferences.set(key, value) },
@@ -129,6 +141,19 @@ class EpubReaderActivity : AppCompatActivity() {
         readerHost?.close()
         readerHost = null
         super.onDestroy()
+        openedPublication?.close()
+        openedPublication = null
+    }
+}
+
+/** Only decorate in-memory XHTML resources. The archive and persisted locators stay intact. */
+@OptIn(ExperimentalReadiumApi::class)
+internal fun Publication.Builder.applyReaderFormatting() {
+    if (manifest.metadata.layout == Layout.FIXED) return
+    val first = manifest.readingOrder.firstOrNull()?.url()?.path
+    container = TransformingContainer(container) { url, resource ->
+        if (url.path.orEmpty().substringAfterLast('.').lowercase() !in setOf("xhtml", "html", "htm")) resource
+        else resource.map { bytes -> Try.success(EpubFormatting.readiumChapter(bytes, first = url.path == first)) }
     }
 }
 

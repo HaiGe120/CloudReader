@@ -10,6 +10,9 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
+import io.github.haige120.cloudreader.domain.ChatMessage
+import io.github.haige120.cloudreader.domain.ConversationJsonAdapter
+import io.github.haige120.cloudreader.domain.nowFoundationSeconds
 
 @Dao
 interface LibraryDao {
@@ -29,6 +32,18 @@ interface LibraryDao {
     @Query("SELECT * FROM book_deletions") suspend fun bookDeletions(): List<BookTombstoneRow>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putBookDeletion(item: BookTombstoneRow)
     @Query("DELETE FROM book_deletions WHERE bookID = :id") suspend fun clearBookDeletion(id: String)
+
+    @Transaction
+    suspend fun renameBook(id: String, title: String, now: Double): Boolean {
+        val name = title.trim()
+        if (name.isEmpty()) return false
+        val current = book(id) ?: return false
+        if (current.title != name) {
+            val revision = io.github.haige120.cloudreader.core.application.nextBookRevision(current.modifiedAt, now)
+            putBook(current.copy(title = name, modifiedAt = revision))
+        }
+        return true
+    }
 
     @Transaction
     suspend fun setProgressIfNeeded(id: String, progress: Double, localLocation: String?, modifiedAt: Double): Boolean {
@@ -112,6 +127,19 @@ interface LibraryDao {
     @Query("SELECT * FROM conversation_deletions") suspend fun conversationDeletions(): List<ConversationTombstoneRow>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putConversationDeletion(item: ConversationTombstoneRow)
     @Query("DELETE FROM conversation_deletions WHERE conversationID = :id") suspend fun clearConversationDeletion(id: String)
+
+    @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
+    suspend fun conversation(id: String): ConversationRow?
+
+    // A sync may edit or delete the conversation while its provider is responding.
+    @Transaction
+    suspend fun appendReply(id: String, reply: ChatMessage) {
+        val row = conversation(id) ?: return
+        val current = ConversationJsonAdapter.decode(row.wireJson)
+        if (current.messages.any { it.id == reply.id }) return
+        val updated = current.copy(messages = current.messages + reply, modifiedAt = nowFoundationSeconds())
+        putConversation(ConversationRow(id, ConversationJsonAdapter.encode(updated).toString(), updated.modifiedAt))
+    }
 
     @Transaction
     suspend fun snapshot(): StoredLibrarySnapshot = StoredLibrarySnapshot(

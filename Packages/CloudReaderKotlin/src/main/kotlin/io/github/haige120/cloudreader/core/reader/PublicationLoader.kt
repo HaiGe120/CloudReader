@@ -3,11 +3,13 @@ package io.github.haige120.cloudreader.core.reader
 import java.io.File
 import java.io.InputStream
 import java.net.URI
-import java.nio.file.Files
+import java.util.Base64
 import java.util.UUID
 import java.util.zip.ZipFile
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Entities
 import org.jsoup.parser.Parser
 import org.jsoup.safety.Safelist
 
@@ -98,20 +100,23 @@ object PublicationLoader {
         val packageFile = safeFile(root, packagePath)
         val packageDoc = xml(packageFile)
         val manifest = packageDoc.getAllElements().filter { it.tagName().substringAfter(':') == "item" }.associateBy { it.attr("id") }
-        val chapters = packageDoc.getAllElements().filter { it.tagName().substringAfter(':') == "itemref" }.map { ref ->
+        val chapters = packageDoc.getAllElements().filter { it.tagName().substringAfter(':') == "itemref" }.mapIndexed { index, ref ->
             val item = manifest[ref.attr("idref")] ?: error("The EPUB spine references a missing resource.")
-            val relative = URI(item.attr("href")).path ?: error("Invalid EPUB resource path.")
+            val resource = URI(item.attr("href").replace(" ", "%20"))
+            require(!resource.isAbsolute && resource.rawAuthority == null && !resource.path.startsWith('/')) { "Invalid EPUB resource path." }
+            val relative = resource.path
             val chapter = safeFile(root, packageFile.parentFile.relativeTo(root).invariantSeparatorsPath.let { if (it == "") relative else "$it/$relative" })
             require(chapter.extension.lowercase() in listOf("html", "xhtml", "htm")) { "Fixed-layout and non-HTML EPUB chapters are not supported." }
-            val document = Jsoup.parse(readBounded(chapter.inputStream()), chapter.toURI().toString())
-            val title = document.selectFirst("h1,h2,title")?.text()?.takeIf { it.isNotBlank() } ?: "Chapter ${ref.elementSiblingIndex() + 1}"
-            sanitize(document.body(), chapter, root)
+            val document = parseChapter(chapter)
+            val title = document.selectFirst("h1,h2")?.text()?.takeIf { it.isNotBlank() }
+                ?: document.title().takeIf { it.isNotBlank() } ?: "Chapter ${index + 1}"
+            sanitize(document.body(), chapter, root, first = index == 0)
             PublicationChapter(title, chapter)
         }
         require(chapters.isNotEmpty()) { "This EPUB has no readable chapters." }
         // Notes and linked HTML outside the spine must receive the same active-content policy.
         root.walkTopDown().filter { it.isFile && it.extension.lowercase() in listOf("html", "xhtml", "htm") && chapters.none { chapter -> chapter.file == it } }
-            .forEach { file -> sanitize(Jsoup.parse(readBounded(file.inputStream()), file.toURI().toString()).body(), file, root) }
+            .forEach { file -> sanitize(parseChapter(file).body(), file, root) }
         return PreparedPublication(root, chapters)
     }
 
@@ -151,26 +156,104 @@ object PublicationLoader {
         return PreparedPublication(root, chapters)
     }
 
-    private fun sanitize(body: Element, output: File, root: File) {
-        body.select("script,style,iframe,object,embed,form,link,meta,svg,math").remove()
+    private val alignment = Regex("""(?:^|;)\s*text-align\s*:\s*(center|left|right|start|end|justify)\b""", RegexOption.IGNORE_CASE)
+    private val simpleSelector = Regex("""[.#]?[a-zA-Z0-9_-]{1,100}""")
+
+    // Retain alignment from simple heading/credit rules without forwarding author
+    // CSS, URL expressions or arbitrary selectors into the desktop WebView.
+    private fun retainAlignment(document: Document) {
+        val rules = mutableMapOf<String, String>()
+        fun value(style: String) = alignment.find(style)?.groupValues?.get(1)?.lowercase()
+        for (style in document.select("style")) {
+            if (style.data().length > 256 * 1024) continue
+            for (rule in style.data().splitToSequence('}')) {
+                val align = value(rule.substringAfter('{', "")) ?: continue
+                for (selector in rule.substringBefore('{').splitToSequence(',')) {
+                    val key = selector.trim()
+                    if (simpleSelector.matches(key)) rules[key] = align
+                }
+            }
+        }
+        document.select("h1,h2,h3,h4,h5,h6,p,li,blockquote,div,dd").forEach { element ->
+            val align = value(element.attr("style")) ?: rules["#${element.id()}"]
+                ?: element.classNames().firstNotNullOfOrNull { rules[".$it"] }
+                ?: rules[element.normalName()] ?: element.attr("align").lowercase()
+            if (align in setOf("left","right","center","end")) element.attr("data-reader-align", align)
+        }
+    }
+
+    private fun parseChapter(file: File): Document {
+        val html = EpubFormatting.expandMarkers(readBounded(file.inputStream()))
+        return Jsoup.parse(html, file.toURI().toString()).also(::retainAlignment)
+    }
+
+    // A one-image SVG wrapper is common in EPUB covers. Extract only the raster
+    // reference, then apply the same path checks as for ordinary image elements.
+    private fun flattenSvg(svg: Element) {
+        val image = svg.select("image").singleOrNull() ?: return
+        val src = image.attr("href").ifBlank { image.attr("xlink:href") }
+        if (src.isNotBlank()) svg.replaceWith(Element("img").attr("src", src).attr("alt", svg.selectFirst("title")?.text().orEmpty()))
+    }
+
+    // Vector-only covers are converted into a non-interactive image. Rebuild
+    // geometric elements only, with no external references, scripts or CSS.
+    private fun vectorCover(svg: Element): String? {
+        val number = Regex("""[0-9]+(?:[.][0-9]+)?""")
+        val dimensions = listOf("width", "height").map { svg.attr(it).removeSuffix("px") }
+        val viewBox = svg.attr("viewBox").takeIf { it.matches(Regex("""[-+.0-9eE, ]{1,120}""")) }
+            ?: if (dimensions.all { it.matches(number) }) "0 0 ${dimensions.joinToString(" ")}" else return null
+        val shapes = setOf("rect", "circle", "ellipse", "line", "path", "polygon", "polyline")
+        val attrs = setOf("x","y","x1","x2","y1","y2","rx","ry","cx","cy","r","d","points","width","height","fill","stroke","stroke-width")
+        val safeValue = Regex("""[-a-zA-Z0-9#,.+% ]+""")
+        val image = Element("svg").attr("xmlns", "http://www.w3.org/2000/svg")
+            .apply { attributes().put("viewBox", viewBox).put("preserveAspectRatio", "xMidYMid meet") }
+        svg.getAllElements().filter { it.normalName() in shapes }.forEach { shape ->
+            val element = image.appendElement(shape.normalName())
+            for (attr in shape.attributes()) if (attr.key in attrs && attr.value.matches(safeValue)) element.attr(attr.key, attr.value)
+        }
+        if (image.childrenSize() == 0) return null
+        return "data:image/svg+xml;base64," + Base64.getEncoder().encodeToString(image.outerHtml().toByteArray())
+    }
+
+    private fun sanitize(body: Element, output: File, root: File, first: Boolean = false) {
+        body.select("script,style,iframe,object,embed,form,link,meta,math").remove()
+        body.select("svg").forEach(::flattenSvg)
+        val vector = if (first && body.text().isBlank()) body.select("img,svg").singleOrNull()
+            ?.takeIf { it.normalName() == "svg" }?.let(::vectorCover) else null
+        body.select("svg").remove()
+        val base = output.parentFile.relativeTo(root).invariantSeparatorsPath
+        fun localPath(raw: String, link: Boolean): String? = runCatching {
+            val uri = URI(raw.replace(" ", "%20"))
+            require(!uri.isAbsolute && uri.rawAuthority == null && !uri.path.startsWith('/'))
+            val target = if (link && uri.path.isEmpty()) output
+                else safeFile(root, if (base.isBlank()) uri.path else "$base/${uri.path}")
+            require((link && target == output) || target.isFile)
+            val allowed = if (link) setOf("html", "htm", "xhtml") else setOf("jpg","jpeg","png","gif","webp","bmp")
+            require(target.extension.lowercase() in allowed)
+            val relative = if (link && target == output) "" else target.relativeTo(output.parentFile).invariantSeparatorsPath
+            URI(null, null, relative, if (link) uri.fragment else null).toASCIIString()
+        }.getOrNull()
         body.select("img[src]").forEach { img ->
-            val raw = img.attr("src")
-            val resolved = runCatching {
-                val uri = URI(raw)
-                require(!uri.isAbsolute && uri.rawAuthority == null)
-                safeFile(root, output.parentFile.relativeTo(root).invariantSeparatorsPath.let { if (it.isBlank()) uri.path else "$it/${uri.path}" })
-            }.getOrNull()
-            if (resolved == null || !resolved.isFile) img.remove() else img.attr("src", output.parentFile.toPath().relativize(resolved.toPath()).toString().replace('\\', '/'))
+            val src = localPath(img.attr("src"), link = false)
+            if (src == null) img.remove() else img.attr("src", src)
         }
         body.select("a[href]").forEach { a ->
-            val href = a.attr("href")
-            if (runCatching { URI(href).isAbsolute || URI(href).rawAuthority != null }.getOrDefault(true)) a.removeAttr("href")
+            val href = localPath(a.attr("href"), link = true)
+            if (href.isNullOrBlank()) a.removeAttr("href") else a.attr("href", href)
         }
-        val safe = Safelist.relaxed().addTags("section").addAttributes(":all", "id").addAttributes("a", "href").addAttributes("img", "src").preserveRelativeLinks(true)
-            .removeProtocols("img", "src", "http", "https").removeProtocols("a", "href", "http", "https", "ftp", "mailto")
-        // Relative references have already been restricted to this preparation directory.
-        val cleaned = Jsoup.clean(body.html(), "", safe)
-        output.writeText("<!doctype html><html><head><meta charset=\"utf-8\"></head><body>$cleaned</body></html>")
+        val safe = Safelist.relaxed().addTags("section", "figure", "figcaption", "article", "aside")
+            .addAttributes(":all", "id", "data-reader-align").addAttributes("a", "href", "name").addAttributes("img", "src")
+            .preserveRelativeLinks(true).removeProtocols("img", "src", "http", "https")
+            .removeProtocols("a", "href", "http", "https", "ftp", "mailto")
+        // JavaFX serves .xhtml with the XML MIME type. Void HTML tags, named
+        // entities or a lowercase doctype leave WebKit without a document root.
+        val outputSettings = Document.OutputSettings().syntax(Document.OutputSettings.Syntax.xml)
+            .escapeMode(Entities.EscapeMode.xhtml)
+        val cleaned = Jsoup.clean(body.html(), "", safe, outputSettings)
+        val contents = if (vector == null) cleaned else """<img src="$vector" alt="Cover" />"""
+        val isCover = first && (vector != null || body.text().isBlank() && body.select("img[src]").size == 1)
+        val cover = if (isCover) " data-cloudreader-cover='true'" else ""
+        output.writeText("""<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /></head><body$cover>$contents</body></html>""")
     }
 
     fun safeFile(root: File, name: String): File {

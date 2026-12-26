@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.commitNow
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,8 @@ import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.navigator.util.DirectionalNavigationAdapter
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.Link
+import org.readium.r2.shared.publication.services.locateProgression
 import org.readium.r2.shared.publication.Publication
 
 /** Native reader wiring, with storage callbacks injected for isolated real-publication tests. */
@@ -38,6 +41,8 @@ internal class EpubReaderHost(
     var appearance: EpubReaderAppearance = EpubReaderAppearance()
         private set
     private var locatorJob: Job? = null
+    private var seekJob: Job? = null
+    private var contentsDialog: Dialog? = null
     private var appearanceDialog: Dialog? = null
     private val settingsMutex = Mutex()
     private var closed = false
@@ -48,6 +53,9 @@ internal class EpubReaderHost(
         val factory = EpubNavigatorFactory(publication).createFragmentFactory(
             initialLocator = initialLocator,
             initialPreferences = appearance.toReadiumPreferences(systemDark(), wideScreen()),
+            paginationListener = object : EpubNavigatorFragment.PaginationListener {
+                override fun onPageLoaded() { normalizeChapter() }
+            },
             configuration = EpubNavigatorFragment.Configuration(
                 selectionActionModeCallback = object : android.view.ActionMode.Callback {
                     override fun onCreateActionMode(mode: android.view.ActionMode, menu: android.view.Menu): Boolean {
@@ -99,15 +107,69 @@ internal class EpubReaderHost(
         reader.addInputListener(DirectionalNavigationAdapter(reader))
         chrome.setSelectionAction(true) { onSelectedText("") }
         chrome.setAppearanceAction { showAppearance() }
+        chrome.setContentsAction { showContents(publication, reader) }
         applyColors()
         // No floating recovery control covers the publication. Center taps and accessibility
         // actions restore the shell, while edge taps retain Readium navigation.
         chrome.setControlsVisible(false)
         locatorJob = activity.lifecycleScope.launch {
+            var lastChapter: String? = null
             reader.currentLocator.collect { locator ->
-                if (!closed) onLocatorChanged(locator)
+                if (closed) return@collect
+                // A preloaded chapter may become visible without a new page-load callback.
+                val chapter = locator.href.removeFragment().toString()
+                if (chapter != lastChapter) {
+                    lastChapter = chapter
+                    normalizeChapter()
+                }
+                val progress = locator.locations.totalProgression ?: locator.locations.progression ?: 0.0
+                chrome.setNavigation(progress, canPrevious = progress > 0, canNext = progress < 1,
+                    onTurn = { if (it > 0) reader.goForward(true) else reader.goBackward(true) },
+                    onSeek = { value ->
+                        seekJob?.cancel()
+                        seekJob = activity.lifecycleScope.launch {
+                            val target = publication.locateProgression(value)
+                            if (!closed && (target == null || !reader.go(target, false))) {
+                                Toast.makeText(activity, "Could not open that position.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    })
+                onLocatorChanged(locator)
             }
         }
+    }
+
+    private fun normalizeChapter() {
+        val reader = navigator ?: return
+        activity.lifecycleScope.launch {
+            if (!closed && reader.isAdded) reader.evaluateJavascript(NORMALIZE_CHAPTER)
+        }
+    }
+
+    private fun showContents(publication: Publication, reader: EpubNavigatorFragment) {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        val entries = mutableListOf<Pair<Link, String>>()
+        fun append(links: List<Link>, depth: Int) {
+            for (link in links) {
+                val title = link.title?.takeIf(String::isNotBlank) ?: "Chapter ${entries.size + 1}"
+                entries += link to ("  ".repeat(depth) + title)
+                if (depth < 16) append(link.children, depth + 1)
+            }
+        }
+        append(publication.tableOfContents.ifEmpty { publication.readingOrder }, 0)
+        val selected = entries.indexOfFirst { (link, _) ->
+            link.url().removeFragment() == reader.currentLocator.value.href.removeFragment()
+        }
+        contentsDialog?.dismiss()
+        contentsDialog = AlertDialog.Builder(activity)
+            .setTitle("Table of contents")
+            .setSingleChoiceItems(entries.map { it.second }.toTypedArray(), selected) { dialog, index ->
+                seekJob?.cancel()
+                if (reader.go(entries[index].first, false)) dialog.dismiss()
+                else Toast.makeText(activity, "Could not open that chapter.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     fun applyAppearance(appearance: EpubReaderAppearance) {
@@ -141,6 +203,9 @@ internal class EpubReaderHost(
 
     fun close() {
         closed = true
+        seekJob?.cancel()
+        contentsDialog?.dismiss()
+        contentsDialog = null
         appearanceDialog?.dismiss()
         appearanceDialog = null
         locatorJob?.cancel()
@@ -161,5 +226,29 @@ internal class EpubReaderHost(
 
     private fun wideScreen(): Boolean = activity.resources.configuration.screenWidthDp >= 600
 
-    companion object { private const val NAVIGATOR_TAG = "epub-navigator" }
+    companion object {
+        private const val NAVIGATOR_TAG = "epub-navigator"
+
+        // Readium retains publisher stylesheets. Only remove justification, so
+        // headings, credits, verse and other aligned passages keep their layout.
+        private val NORMALIZE_CHAPTER = """
+            (() => {
+                const style = document.querySelector('style[data-cloudreader-cover]');
+                if (!style || !document.body || style.hasAttribute('data-applied')) return;
+                style.setAttribute('data-applied', '');
+                const prose = Array.from(document.querySelectorAll('p,li,blockquote,dd,div'))
+                    .filter(el => getComputedStyle(el).textAlign === 'justify');
+                prose.forEach(el => el.style.setProperty('text-align', 'start', 'important'));
+                if (style.getAttribute('data-cloudreader-cover') !== 'true') return;
+                const svg = document.querySelector('body svg');
+                if (!svg) return;
+                if (!svg.hasAttribute('viewBox')) {
+                    const width = parseFloat(svg.getAttribute('width')), height = parseFloat(svg.getAttribute('height'));
+                    if (!(width > 0 && height > 0)) return;
+                    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+                }
+                svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+            })()
+        """.trimIndent()
+    }
 }

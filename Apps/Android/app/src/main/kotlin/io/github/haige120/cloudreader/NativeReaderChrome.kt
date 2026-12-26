@@ -1,6 +1,7 @@
 package io.github.haige120.cloudreader
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -12,12 +13,18 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import io.github.haige120.cloudreader.domain.BookRecord
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** A small native shell shared by the PDF and Readium hosts. Hiding it releases its layout space. */
@@ -47,11 +54,40 @@ internal class NativeReaderChrome(
     }
     private val progress = TextView(activity).apply {
         textSize = 12f
+        gravity = Gravity.CENTER_VERTICAL
         setTextColor(MUTED)
         setSingleLine()
         setPadding(0, 0, dp(4), 0)
     }
     private val selectionAction = action("AI", "Ask AI about this book").apply { visibility = View.GONE }
+    private val favoriteAction = action("♡", "Add to favorites").apply {
+        textSize = 22f
+        visibility = View.GONE
+    }
+    private var favoriteObserver: Job? = null
+    private val navigation = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
+    private val contents = action("☰", "Table of contents").apply { visibility = View.GONE }
+    private val previous = action("‹", "Previous page").apply { textSize = 28f }
+    private val next = action("›", "Next page").apply { textSize = 28f }
+    private var seeking = false
+    private var seekAction: ((Double) -> Unit)? = null
+    private val seek = SeekBar(activity).apply {
+        max = 10_000
+        contentDescription = "Reading progress"
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(bar: SeekBar) { seeking = true }
+            override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                if (fromUser && !seeking) seekAction?.invoke(value.toDouble() / bar.max)
+            }
+            override fun onStopTrackingTouch(bar: SeekBar) {
+                seeking = false
+                seekAction?.invoke(bar.progress.toDouble() / bar.max)
+            }
+        })
+    }
     private val translateAction = action("文", "Translate selected word").apply { visibility = View.GONE }
     private val appearanceAction = action("Aa", "Reading appearance").apply {
         textSize = 18f
@@ -92,9 +128,8 @@ internal class NativeReaderChrome(
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         toolbar.addView(title, LinearLayout.LayoutParams(0, dp(48), 1f))
         title.gravity = Gravity.CENTER_VERTICAL
-        toolbar.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         toolbar.addView(selectionAction, LinearLayout.LayoutParams(dp(48), dp(48)))
-        toolbar.addView(translateAction, LinearLayout.LayoutParams(dp(48), dp(48)))
+        toolbar.addView(favoriteAction, LinearLayout.LayoutParams(dp(48), dp(48)))
         toolbar.addView(appearanceAction, LinearLayout.LayoutParams(dp(48), dp(48)))
         toolbar.addView(action("⌄", "Hide reading controls").apply {
             textSize = 24f
@@ -102,6 +137,15 @@ internal class NativeReaderChrome(
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         column.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
         column.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        navigation.addView(contents, LinearLayout.LayoutParams(dp(48), dp(48)))
+        navigation.addView(previous, LinearLayout.LayoutParams(dp(48), dp(48)))
+        navigation.addView(seek, LinearLayout.LayoutParams(0, dp(48), 1f))
+        progress.maxWidth = dp(92)
+        progress.ellipsize = TextUtils.TruncateAt.END
+        navigation.addView(progress)
+        navigation.addView(next, LinearLayout.LayoutParams(dp(48), dp(48)))
+        navigation.addView(translateAction, LinearLayout.LayoutParams(dp(48), dp(48)))
+        column.addView(navigation, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         root.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         if (showRestoreControl) {
             column.addView(restore, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
@@ -122,6 +166,49 @@ internal class NativeReaderChrome(
         restore.contentDescription = "$description. Show reading controls"
         progress.text = value
         progress.contentDescription = description
+        seek.stateDescription = description
+        updateNavigationVisibility()
+    }
+
+    fun bindFavorite(app: CloudReaderApp, book: BookRecord) {
+        val owner = activity as? LifecycleOwner ?: return
+        favoriteObserver?.cancel()
+        favoriteAction.visibility = View.VISIBLE
+        favoriteAction.setOnClickListener { app.applicationScope.launch { app.library.bookmark(book) } }
+        favoriteObserver = owner.lifecycleScope.launch {
+            app.readerFavorite(book).collect { selected ->
+                favoriteAction.text = if (selected) "♥" else "♡"
+                favoriteAction.contentDescription = if (selected) "Remove from favorites" else "Add to favorites"
+                favoriteAction.tooltipText = favoriteAction.contentDescription
+            }
+        }
+    }
+
+    fun setContentsAction(onClick: () -> Unit) {
+        contents.visibility = View.VISIBLE
+        contents.setOnClickListener { onClick() }
+        updateNavigationVisibility()
+    }
+
+    fun setNavigation(progress: Double, canPrevious: Boolean, canNext: Boolean, onTurn: (Int) -> Unit, onSeek: (Double) -> Unit) {
+        seekAction = onSeek
+        if (!seeking) seek.progress = (progress.coerceIn(0.0, 1.0) * seek.max).toInt()
+        previous.isEnabled = canPrevious
+        next.isEnabled = canNext
+        previous.alpha = if (canPrevious) 1f else 0.35f
+        next.alpha = if (canNext) 1f else 0.35f
+        previous.setOnClickListener { onTurn(-1) }
+        next.setOnClickListener { onTurn(1) }
+        updateNavigationVisibility()
+    }
+
+    private fun updateNavigationVisibility() {
+        val enabled = seekAction != null
+        previous.visibility = if (enabled) View.VISIBLE else View.GONE
+        next.visibility = previous.visibility
+        seek.visibility = if (enabled) View.VISIBLE else View.INVISIBLE
+        navigation.visibility = if (controlsVisible && (enabled || progress.text.isNotEmpty() ||
+                contents.visibility == View.VISIBLE || translateAction.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
     }
 
     fun setSelectionAction(available: Boolean, onClick: () -> Unit) {
@@ -132,6 +219,7 @@ internal class NativeReaderChrome(
     fun setTranslateAction(available: Boolean, action: () -> Unit) {
         translateAction.visibility = if (available) View.VISIBLE else View.GONE
         translateAction.setOnClickListener { action() }
+        updateNavigationVisibility()
     }
 
     fun setAppearanceAction(onClick: () -> Unit) {
@@ -147,6 +235,12 @@ internal class NativeReaderChrome(
         for (index in 0 until toolbar.childCount) {
             (toolbar.getChildAt(index) as? TextView)?.setTextColor(foreground)
         }
+        for (index in 0 until navigation.childCount) {
+            (navigation.getChildAt(index) as? TextView)?.setTextColor(foreground)
+        }
+        seek.progressTintList = ColorStateList.valueOf(foreground)
+        seek.thumbTintList = ColorStateList.valueOf(foreground)
+        seek.progressBackgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(muted, 80))
         progress.setTextColor(muted)
         restore.setTextColor(foreground)
         (restore.background as? GradientDrawable)?.apply {
@@ -165,6 +259,7 @@ internal class NativeReaderChrome(
     fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
         toolbar.visibility = if (visible) View.VISIBLE else View.GONE
+        updateNavigationVisibility()
         restore.visibility = if (showRestoreControl && !visible) View.VISIBLE else View.GONE
         val controller = WindowCompat.getInsetsController(activity.window, root)
         controller.show(WindowInsetsCompat.Type.systemBars())
@@ -232,6 +327,7 @@ internal class ReaderContentTapObserver(
     private val canStartTap: (MotionEvent) -> Boolean,
     private val canFinishTap: () -> Boolean,
     onTap: () -> Unit,
+    onHorizontalSwipe: ((Int) -> Unit)? = null,
 ) {
     private var eligible = false
     private val detector = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
@@ -239,6 +335,15 @@ internal class ReaderContentTapObserver(
 
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
             if (eligible && canFinishTap()) onTap()
+            return false
+        }
+
+        override fun onFling(start: MotionEvent?, end: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+            if (start != null && eligible && canFinishTap() && onHorizontalSwipe != null) {
+                val distance = end.x - start.x
+                if (kotlin.math.abs(distance) > maxOf(64 * activity.resources.displayMetrics.density,
+                        kotlin.math.abs(end.y - start.y) * 1.5f)) onHorizontalSwipe(if (distance < 0) 1 else -1)
+            }
             return false
         }
     })

@@ -22,6 +22,28 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LibraryMutationDurabilityTest {
+
+    @Test fun staleRenamePreservesProgressAndFavoriteAndOutranksAFutureClock() = runBlocking {
+        val fixture = fixture()
+        try {
+            val initial = book().copy(modifiedAt = 9e9)
+            val latest = initial.copy(progress = 0.82, isBookmarked = true, localLocation = "txt:42")
+            fixture.dao.putBook(latest.toRow())
+            val repository = fixture.repository()
+            assertFalse(repository.rename(initial, " "))
+            assertTrue(repository.rename(initial, "  New title  "))
+            val saved = fixture.dao.book(initial.id)!!.toDomain()
+            assertTrue(saved.modifiedAt > latest.modifiedAt)
+            assertEquals(latest.copy(title = "New title", modifiedAt = saved.modifiedAt), saved)
+            assertTrue(repository.rename(initial, "New title"))
+            assertEquals(saved, fixture.dao.book(initial.id)!!.toDomain())
+            fixture.dao.removeBook(initial.id)
+            assertFalse(repository.rename(initial, "Already deleted"))
+        } finally {
+            fixture.close()
+        }
+    }
+
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun concurrentFavoriteAndProgressMutationsDoNotOverwriteEachOther() = runBlocking {

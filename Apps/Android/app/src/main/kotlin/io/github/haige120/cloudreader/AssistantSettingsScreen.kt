@@ -73,7 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 @Composable
-fun AssistantScreen(app: CloudReaderApp, context: ReaderContext?, onContextConsumed: () -> Unit, onMessage: (String) -> Unit) {
+fun AssistantScreen(app: CloudReaderApp, context: ReaderContext?, onRead: (io.github.haige120.cloudreader.domain.BookRecord) -> Unit, onContextConsumed: () -> Unit, onMessage: (String) -> Unit) {
     val aiName by app.preferences.observe("ai.name", "My AI").collectAsState(initial = "My AI")
     val protocol by app.preferences.observe("ai.protocol", "openAIResponses").collectAsState(initial = "openAIResponses")
     val endpoint by app.preferences.observe("ai.endpoint", "").collectAsState(initial = "")
@@ -122,17 +122,26 @@ fun AssistantScreen(app: CloudReaderApp, context: ReaderContext?, onContextConsu
         onCancel = assistant::cancelRequest,
         onRetry = { assistant.retry(AIProfile(aiName, protocol, endpoint, model, search.toBoolean())) },
         onDelete = assistant::deleteActive,
-        onShare = {
-            active?.let { chat ->
-                val prompt = buildString {
-                    append(chat.messages.lastOrNull { it.role == "user" }?.text.orEmpty())
-                    if (state.includeContext) {
-                        chat.selectedText?.let { append("\n\nSelected passage:\n$it") }
-                        chat.bookContext?.let { append("\n\nBook excerpt:\n$it") }
-                    }
+        bookID = readerContext?.book?.id ?: active?.bookID,
+        onRead = (readerContext?.book?.id ?: active?.bookID)?.let { id ->
+            {
+                scope.launch {
+                    val book = app.database.libraryDao().book(id)?.toDomain()
+                    if (book != null) onRead(book) else onMessage("This book is no longer in your library.")
                 }
-                if (prompt.isNotBlank()) androidContext.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, prompt), "Share prompt"))
             }
+        },
+        onShare = {
+            val prompt = io.github.haige120.cloudreader.core.application.shareQuestion(
+                state.draft, active, state.includeContext,
+                readerContext?.book?.title ?: active?.bookTitle,
+                readerContext?.book?.briefDescription ?: active?.bookDescription,
+                if (readerContext != null) readerContext.selectedText else active?.selectedText,
+                if (readerContext != null) readerContext.boundedBookText else active?.bookContext,
+            )
+            if (prompt.isBlank()) onMessage("Enter a question first.")
+            else androidContext.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, prompt), "Share question"))
         },
     )
 }

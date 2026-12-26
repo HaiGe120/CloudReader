@@ -22,6 +22,44 @@ import org.junit.runner.RunWith
 /** Uses a missing ID: never imports, changes progress, or deletes the user's library. */
 @RunWith(AndroidJUnit4::class)
 class NativeReaderChromeTest {
+    @Test fun chapterActionAndPageNavigationFollowTheNativeToolbar() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), EpubReaderActivity::class.java)
+        ActivityScenario.launch<EpubReaderActivity>(intent).use { scenario ->
+            var turns = 0
+            var contentsOpened = false
+            var seekTo = -1.0
+            scenario.onActivity { activity ->
+                val chrome = NativeReaderChrome(activity, R.id.epub_viewer_container)
+                chrome.setContentsAction { contentsOpened = true }
+                chrome.setProgress("2 / 4", "Page 2 of 4")
+                chrome.setNavigation(0.5, true, true, { turns += it }, { seekTo = it })
+                activity.setContentView(chrome.root)
+            }
+            onView(withContentDescription("Table of contents")).perform(click())
+            onView(withContentDescription("Next page")).perform(click())
+            onView(withContentDescription("Reading progress")).check { view, missing ->
+                if (missing != null) throw missing
+                val bar = view as android.widget.SeekBar
+                assertEquals(bar.max / 2, bar.progress)
+                val action = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
+                val bundle = android.os.Bundle().apply {
+                    putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, bar.max * .75f)
+                }
+                assertTrue(bar.performAccessibilityAction(action.id, bundle))
+            }
+            scenario.onActivity {
+                assertTrue(contentsOpened)
+                assertEquals(1, turns)
+                assertEquals(.75, seekTo, .001)
+            }
+            onView(withContentDescription("Hide reading controls")).perform(click())
+            onView(withContentDescription("Table of contents")).check(matches(not(isDisplayed())))
+            onView(withContentDescription("Page 2 of 4. Show reading controls")).perform(click())
+            onView(withContentDescription("Previous page")).perform(click())
+            scenario.onActivity { assertEquals(0, turns) }
+        }
+    }
+
     @Test fun hiddenToolbarReturnsSpaceAndRestoreRemainsReachable() {
         val intent = Intent(ApplicationProvider.getApplicationContext(), EpubReaderActivity::class.java)
         ActivityScenario.launch<EpubReaderActivity>(intent).use { scenario ->

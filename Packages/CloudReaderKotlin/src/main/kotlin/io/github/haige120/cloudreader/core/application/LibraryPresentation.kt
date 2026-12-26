@@ -10,9 +10,8 @@ data class LibraryPresentation(
     val query: String = "",
     val favoritesOnly: Boolean = false,
 ) {
-    val ordered = books.sortedWith(compareByDescending<BookRecord> { it.lastOpenedAt != null }
-        .thenByDescending { it.lastOpenedAt ?: it.addedAt }.thenBy { it.id })
-    val continuing = ordered.firstOrNull { it.lastOpenedAt != null }
+    val ordered = books.sortedWith(compareByDescending<BookRecord> { it.addedAt }.thenBy { it.id })
+    val continuing = ordered.filter { it.lastOpenedAt != null }.maxByOrNull { it.lastOpenedAt!! }
     val visible = ordered.filter {
         (!favoritesOnly || it.isBookmarked) && (query.isBlank() || it.title.contains(query, true) || it.author?.contains(query, true) == true)
     }

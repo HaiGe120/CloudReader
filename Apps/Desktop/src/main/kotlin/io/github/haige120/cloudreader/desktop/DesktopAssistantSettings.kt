@@ -17,6 +17,15 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 
+internal fun DesktopSettings.assistantLabel(): String {
+    val remote = profile().let { "${it.name} · ${it.model.ifBlank { "Set up a model in Settings" }}" }
+    return when (get("ai.localMode")) {
+        "only" -> "Local · ${get("ai.localModel")}"
+        "fallback" -> "$remote · Local fallback enabled"
+        else -> remote
+    }
+}
+
 internal fun AIProfile.desktopOrigin(): String {
     val url = providerEndpoint(this).toHttpUrl()
     require(url.username.isEmpty() && url.password.isEmpty()) { "Use an endpoint without embedded credentials." }
@@ -87,7 +96,7 @@ internal fun DesktopWordTranslation(word: String, settings: DesktopSettings, sec
                 Text(word, style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(language, { language = it; answer = null; error = null }, enabled = !busy,
                     label = { Text("Translate into") }, singleLine = true)
-                Text("Send this word to ${profile.name} for translation.", style = MaterialTheme.typography.bodySmall)
+                Text("Translate this word using ${settings.assistantLabel()}.", style = MaterialTheme.typography.bodySmall)
                 answer?.let { androidx.compose.foundation.text.selection.SelectionContainer { Text(it) } }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (busy) CircularProgressIndicator()
@@ -105,7 +114,7 @@ internal fun DesktopWordTranslation(word: String, settings: DesktopSettings, sec
                         val message = io.github.haige120.cloudreader.core.model.ChatMessage(
                             java.util.UUID.randomUUID().toString(), "user", "Translate the word “$word” into $target. Give only the translation.",
                             io.github.haige120.cloudreader.core.model.nowFoundationSeconds())
-                        desktopAssistant(profile, settings, secrets).ask(profile, listOf(message))
+                        desktopAnswer(profile, settings, secrets, listOf(message))
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled

@@ -53,6 +53,35 @@ import java.util.zip.ZipOutputStream
 @OptIn(ExperimentalReadiumApi::class)
 @RunWith(AndroidJUnit4::class)
 class EpubReaderHostTest {
+    @Test fun chapterLinksStayDistinctFromMarkersAndNativeContentsRemainAvailable() = withReader { reader ->
+        val result = reader.javascript("""
+            (() => {
+                const marker = document.getElementById('marker');
+                const link = document.getElementById('note-link');
+                return {
+                    empty: marker.textContent.length === 0,
+                    alignment: getComputedStyle(marker.parentElement).textAlign,
+                    marker: getComputedStyle(marker).textDecorationLine,
+                    link: getComputedStyle(link).textDecorationLine,
+                    emphasis: getComputedStyle(document.querySelector('strong span')).fontWeight,
+                    note: getComputedStyle(document.querySelector('sup')).lineHeight
+                };
+            })()
+        """.trimIndent())
+        val style = JSONObject(requireNotNull(result))
+        assertTrue(style.getBoolean("empty"))
+        assertEquals("start", style.getString("alignment"))
+        assertEquals("none", style.getString("marker"))
+        assertEquals("underline", style.getString("link"))
+        assertEquals("600", style.getString("emphasis"))
+        assertEquals("0px", style.getString("note"))
+        reader.tapPublication(0.5f)
+        reader.await("Center tap must expose contents") { reader.controlsVisible() }
+        onView(withContentDescription("Table of contents")).perform(click())
+        onView(withText("Reading fixture")).check(matches(isDisplayed())).perform(click())
+        onView(withContentDescription("Reading progress")).check(matches(isDisplayed()))
+    }
+
     @Test fun centerTapRestoresFullyHiddenControlsAndEdgeTapsStillTurnPages() = withReader { reader ->
         onView(withText("Show controls")).check(doesNotExist())
         onView(withContentDescription("Show reading controls")).check(doesNotExist())
@@ -166,7 +195,7 @@ class EpubReaderHostTest {
             val http = DefaultHttpClient()
             val retriever = AssetRetriever(context.contentResolver, http)
             val asset = retriever.retrieve(file).getOrNull() ?: error("Fixture EPUB could not be retrieved")
-            PublicationOpener(DefaultPublicationParser(context, http, retriever, null))
+            PublicationOpener(DefaultPublicationParser(context, http, retriever, null), onCreatePublication = { applyReaderFormatting() })
                 .open(asset, allowUserInteraction = false).getOrNull() ?: error("Fixture EPUB could not be parsed")
         }
         val intent = Intent(context, EpubReaderActivity::class.java)
@@ -298,7 +327,7 @@ class EpubReaderHostTest {
             val paragraphs = (1..120).joinToString("\n") { index ->
                 """<p id="passage-$index">Passage $index. A quiet page should leave room for reading. This original fixture provides enough words for native pagination, a long scrolling document, color and typography checks, and a stable position while changing the reading layout.</p>"""
             }
-            entry("EPUB/chapter.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Reading fixture</title><style>p { font-family: cursive; font-size: 37px; color: #aa1111; } em { font-style: italic; }</style></head><body><h1>A quiet page</h1>$paragraphs</body></html>""")
+            entry("EPUB/chapter.xhtml", """<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Reading fixture</title><style>p { font-family: cursive; font-size: 37px; color: #aa1111; } em { font-style: italic; } a { text-decoration: underline; } strong span { font-weight: 400; }</style></head><body><h1>A quiet page</h1><p style="text-align: justify"><a id="marker"/>Normal text with <strong><span>emphasis</span></strong> and a <a id="note-link" href="#passage-80">note<sup>1</sup></a>.</p>$paragraphs</body></html>""")
         }
         return file
     }

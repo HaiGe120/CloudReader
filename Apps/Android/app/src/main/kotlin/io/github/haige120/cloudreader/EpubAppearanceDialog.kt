@@ -24,6 +24,7 @@ import androidx.fragment.app.FragmentActivity
 internal fun showEpubAppearanceDialog(
     activity: FragmentActivity,
     appearance: EpubReaderAppearance,
+    showTypography: Boolean = true,
     onChanged: (String, String) -> Unit,
 ): Dialog {
     val dialog = AppCompatDialog(activity)
@@ -144,37 +145,39 @@ internal fun showEpubAppearanceDialog(
     colorChoices("Paper", "reader.customBackground", listOf("#F8F4EB", "#FFFEF8", "#E6E8D8", "#F2DEC2", "#232322"), current.customBackground.ifEmpty { "#F8F4EB" })
     colorChoices("Ink", "reader.customForeground", listOf("#292621", "#3C332A", "#1D3A2A", "#F2EFE8", "#FFFFFF"), current.customForeground.ifEmpty { "#292621" })
 
-    section("Typography")
-    choices(listOf("serif" to "Serif", "sans" to "Sans", "mono" to "Mono"), current.font) { change("reader.font", it) }
-    val sizeRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-    sizeRow.addView(label("Text size"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    val sizeValue = label("${current.fontSize} pt").apply {
-        gravity = Gravity.CENTER
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    if (showTypography) {
+        section("Typography")
+        choices(listOf("serif" to "Serif", "sans" to "Sans", "mono" to "Mono"), current.font) { change("reader.font", it) }
+        val sizeRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        sizeRow.addView(label("Text size"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sizeValue = label("${current.fontSize} pt").apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        lateinit var smaller: AppCompatButton
+        lateinit var larger: AppCompatButton
+        fun refreshSize() {
+            sizeValue.text = "${current.fontSize} pt"
+            smaller.isEnabled = current.fontSize > 14
+            larger.isEnabled = current.fontSize < 38
+        }
+        smaller = AppCompatButton(activity).apply {
+            text = "−"
+            contentDescription = "Smaller text"
+            setOnClickListener { change("reader.fontSize", (current.fontSize - 1).coerceAtLeast(14).toString()); refreshSize() }
+        }
+        larger = AppCompatButton(activity).apply {
+            text = "+"
+            contentDescription = "Larger text"
+            setOnClickListener { change("reader.fontSize", (current.fontSize + 1).coerceAtMost(38).toString()); refreshSize() }
+        }
+        sizeRow.addView(smaller, LinearLayout.LayoutParams(dp(48), dp(48)))
+        sizeRow.addView(sizeValue, LinearLayout.LayoutParams(dp(62), dp(48)))
+        sizeRow.addView(larger, LinearLayout.LayoutParams(dp(48), dp(48)))
+        refreshSize()
+        body.addView(sizeRow)
+        body.addView(label("Typography and page colors also apply to text books.", 12f))
     }
-    lateinit var smaller: AppCompatButton
-    lateinit var larger: AppCompatButton
-    fun refreshSize() {
-        sizeValue.text = "${current.fontSize} pt"
-        smaller.isEnabled = current.fontSize > 14
-        larger.isEnabled = current.fontSize < 38
-    }
-    smaller = AppCompatButton(activity).apply {
-        text = "−"
-        contentDescription = "Smaller text"
-        setOnClickListener { change("reader.fontSize", (current.fontSize - 1).coerceAtLeast(14).toString()); refreshSize() }
-    }
-    larger = AppCompatButton(activity).apply {
-        text = "+"
-        contentDescription = "Larger text"
-        setOnClickListener { change("reader.fontSize", (current.fontSize + 1).coerceAtMost(38).toString()); refreshSize() }
-    }
-    sizeRow.addView(smaller, LinearLayout.LayoutParams(dp(48), dp(48)))
-    sizeRow.addView(sizeValue, LinearLayout.LayoutParams(dp(62), dp(48)))
-    sizeRow.addView(larger, LinearLayout.LayoutParams(dp(48), dp(48)))
-    refreshSize()
-    body.addView(sizeRow)
-    body.addView(label("Typography and page colors also apply to text books.", 12f))
 
     dialog.setContentView(panel)
     dialog.show()

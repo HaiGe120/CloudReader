@@ -44,6 +44,7 @@ interface AssistantStore {
     val conversations: kotlinx.coroutines.flow.Flow<List<ChatRecord>>
     suspend fun save(chat: ChatRecord)
     suspend fun remove(chat: ChatRecord)
+    suspend fun appendReply(id: String, reply: ChatMessage)
 }
 
 fun interface AssistantRequester {
@@ -116,6 +117,7 @@ class AssistantViewModel(
         val current = mutableState.value
         val active = current.activeConversation
         val updated = active?.copy(
+            bookDescription = active.bookDescription.takeIf { allowed },
             selectedText = active.selectedText.takeIf { allowed },
             bookContext = active.bookContext.takeIf { allowed },
             contextDescription = active.contextDescription.takeIf { allowed },
@@ -152,7 +154,7 @@ class AssistantViewModel(
                     messages = (old?.messages.orEmpty() + user),
                     bookID = book?.id ?: old?.bookID,
                     bookTitle = book?.title ?: old?.bookTitle,
-                    bookDescription = book?.briefDescription ?: old?.bookDescription,
+                    bookDescription = (book?.briefDescription ?: old?.bookDescription).takeIf { consent },
                     selectedText = selected,
                     bookContext = text,
                     contextDescription = if (selected != null) "Selected passage" else if (text != null) "Bounded book excerpt" else null,
@@ -162,11 +164,7 @@ class AssistantViewModel(
                 selectConversation(withUser.id)
                 store.save(withUser)
                 val answer = requester.ask(profile, withUser.copy(messages = withUser.messages.takeLast(40)))
-                val saved = withUser.copy(
-                    messages = withUser.messages + ChatMessage(UUID.randomUUID().toString().uppercase(), "assistant", answer, nowFoundationSeconds()),
-                    modifiedAt = nowFoundationSeconds(),
-                )
-                store.save(saved)
+                store.appendReply(withUser.id, ChatMessage(UUID.randomUUID().toString().uppercase(), "assistant", answer, nowFoundationSeconds()))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -186,6 +184,7 @@ class AssistantViewModel(
         val consent = mutableState.value.includeContext
         val previous = chat.messages.takeWhile { it.id != question.id }
         val retryChat = chat.copy(
+            bookDescription = chat.bookDescription.takeIf { consent },
             messages = previous,
             selectedText = chat.selectedText.takeIf { consent },
             bookContext = chat.bookContext.takeIf { consent },
@@ -198,7 +197,7 @@ class AssistantViewModel(
             try {
                 store.save(retryChat.copy(messages = previous + question))
                 val answer = requester.ask(profile, retryChat.copy(messages = (previous + question).takeLast(40)))
-                store.save(retryChat.copy(messages = previous + question + ChatMessage(UUID.randomUUID().toString().uppercase(), "assistant", answer, nowFoundationSeconds()), modifiedAt = nowFoundationSeconds()))
+                store.appendReply(retryChat.id, ChatMessage(UUID.randomUUID().toString().uppercase(), "assistant", answer, nowFoundationSeconds()))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Throwable) { mutableState.value = mutableState.value.copy(error = failure.localizedMessage ?: "The AI request failed.") }
             finally {
@@ -231,6 +230,7 @@ class AssistantViewModel(
                     override val conversations = app.library.conversations
                     override suspend fun save(chat: ChatRecord) = app.library.saveChat(chat)
                     override suspend fun remove(chat: ChatRecord) = app.library.removeChat(chat)
+                    override suspend fun appendReply(id: String, reply: ChatMessage) = app.database.libraryDao().appendReply(id, reply)
                 }
                 return AssistantViewModel(store, AssistantRequester { profile, chat ->
                     app.answer(profile, chat)

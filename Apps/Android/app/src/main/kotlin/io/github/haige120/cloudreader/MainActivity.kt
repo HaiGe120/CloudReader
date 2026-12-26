@@ -249,18 +249,29 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                                         app = app,
                                         actions = LibraryScreenActions(
                                           onSync = { scope.launch { app.requestSync(SyncTrigger.MANUAL) } },
-                                          onImport = { importLauncher.launch(arrayOf("text/plain", "application/pdf", "application/epub+zip", "application/octet-stream")) },
+                                          onImport = { importLauncher.launch(arrayOf("text/plain", "application/pdf", "application/epub+zip", "application/x-fictionbook+xml", "application/vnd.comicbook+zip", "application/zip", "application/octet-stream")) },
                                           onOpen = ::openBook,
                                           onAsk = { book, excerpt ->
                                             readerContext = ReaderContext(book, excerpt, null)
                                             destination = MainDestination.ASSISTANT
+                                          },
+                                          onRename = { book, title ->
+                                              scope.launch {
+                                                  try {
+                                                      if (!app.library.rename(book, title)) message = "This book is no longer in your library."
+                                                  } catch (failure: java.io.IOException) {
+                                                      message = "Unable to save the title."
+                                                  } catch (failure: android.database.sqlite.SQLiteException) {
+                                                      message = "Unable to save the title."
+                                                  }
+                                              }
                                           },
                                           onRemove = { book -> scope.launch { app.library.remove(book) } },
                                           onToggleFavorite = { book -> scope.launch { app.library.bookmark(book) } },
                                         ),
                                     )
                                     MainDestination.ASSISTANT -> AssistantScreen(
-                                        app = app, context = readerContext,
+                                        app = app, context = readerContext, onRead = ::openBook,
                                         onContextConsumed = { readerContext = null },
                                         onMessage = { message = it },
                                     )

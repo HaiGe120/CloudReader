@@ -203,10 +203,30 @@ class AssistantViewModelTest {
         assertTrue(model.state.value.includeContext)
     }
 
+    @Test fun deletedConversationStaysDeletedWhenTheAssistantReturns() = runTest(dispatcher) {
+        val store = FakeStore()
+        val gate = CompletableDeferred<String>()
+        val model = AssistantViewModel(store, AssistantRequester { _, _ -> gate.await() })
+        runCurrent()
+        model.updateDraft("Why?")
+        model.send(AIProfile(model = "test"))
+        runCurrent()
+        store.remove(store.chats.value.single())
+        runCurrent()
+        gate.complete("A late reply")
+        advanceUntilIdle()
+        assertTrue(store.chats.value.isEmpty())
+        assertFalse(model.state.value.busy)
+    }
+
     private class FakeStore(initial: List<ChatRecord> = emptyList()) : AssistantStore {
         val chats = MutableStateFlow(initial)
         override val conversations = chats
         override suspend fun save(chat: ChatRecord) { chats.value = chats.value.filterNot { it.id == chat.id } + chat }
+        override suspend fun appendReply(id: String, reply: ChatMessage) {
+            val current = chats.value.firstOrNull { it.id == id } ?: return
+            save(current.copy(messages = current.messages + reply))
+        }
         override suspend fun remove(chat: ChatRecord) { chats.value = chats.value.filterNot { it.id == chat.id } }
     }
 

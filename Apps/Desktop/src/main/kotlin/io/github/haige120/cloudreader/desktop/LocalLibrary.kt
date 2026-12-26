@@ -79,6 +79,17 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
         val now = nowFoundationSeconds()
         return current.copy(lastOpenedAt = now, modifiedAt = now).also(::writeMetadata)
     }
+    @Synchronized fun rename(id: BookId, title: String): Boolean {
+        val name = title.trim()
+        if (name.isEmpty()) return false
+        val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return false
+        if (current.title != name) {
+            val revision = io.github.haige120.cloudreader.core.application.nextBookRevision(current.modifiedAt, nowFoundationSeconds())
+            writeMetadata(current.copy(title = name, modifiedAt = revision))
+        }
+        return true
+    }
+
     @Synchronized override fun setFavorite(id: BookId, favorite: Boolean): BookRecord? {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
         return current.copy(isFavorite = favorite, modifiedAt = nowFoundationSeconds()).also(::writeMetadata)
@@ -91,10 +102,15 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
     }
     @Synchronized fun chats(): List<ChatRecord> = state.conversations.sortedByDescending { it.modifiedAt }
     @Synchronized fun saveChat(chat: ChatRecord) = persistState(state.copy(conversations = state.conversations.filterNot { it.id == chat.id } + chat))
+    @Synchronized fun appendReply(id: String, reply: ChatMessage) {
+        val current = state.conversations.firstOrNull { it.id == id } ?: return
+        if (current.messages.any { it.id == reply.id }) return
+        saveChat(current.copy(messages = current.messages + reply, modifiedAt = nowFoundationSeconds()))
+    }
     @Synchronized fun setChatContextConsent(id: String, enabled: Boolean) {
         val current = state.conversations.firstOrNull { it.id == id } ?: return
         saveChat(current.copy(includeBookContext = enabled, modifiedAt = nowFoundationSeconds(),
-            selectedText = current.selectedText.takeIf { enabled }, bookContext = current.bookContext.takeIf { enabled },
+            bookDescription = current.bookDescription.takeIf { enabled }, selectedText = current.selectedText.takeIf { enabled }, bookContext = current.bookContext.takeIf { enabled },
             contextDescription = current.contextDescription.takeIf { enabled }))
     }
     @Synchronized fun removeChat(id: String) = persistState(state.copy(

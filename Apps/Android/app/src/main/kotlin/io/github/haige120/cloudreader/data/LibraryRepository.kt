@@ -138,6 +138,9 @@ class LibraryRepository internal constructor(
         dao.setProgressIfNeeded(book.id, normalized, localLocation, nowFoundationSeconds())
     }
 
+    suspend fun rename(book: BookRecord, title: String): Boolean =
+        dao.renameBook(book.id, title, nowFoundationSeconds())
+
     suspend fun bookmark(book: BookRecord) {
         dao.toggleBookmark(book.id, nowFoundationSeconds())
     }
