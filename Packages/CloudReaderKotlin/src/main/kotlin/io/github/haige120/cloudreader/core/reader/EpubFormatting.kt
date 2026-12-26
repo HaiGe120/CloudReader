@@ -13,10 +13,11 @@ object EpubFormatting {
         if (tag.endsWith("/>")) tag.dropLast(2) + "></a>" else tag
     }
 
-    internal val typography = """
+    val typography = """
         html { scroll-behavior:auto!important; overflow-anchor:none!important; }
         html body :is(p,li,blockquote,dd) { text-indent:0!important; overflow-wrap:anywhere; }
         html body p { font-size:inherit!important; margin-block:0 0.55em!important; }
+        html body :is(p,li,blockquote,dd,div):is([align="justify" i],[style*="text-align:justify" i],[style*="text-align: justify" i]) { text-align:start!important; }
         html body :is(h1,h2,h3,h4,h5,h6,strong,b,th) { font-weight:600!important; }
         html body :is(h1,h2,h3,h4,h5,h6,strong,b,th) :is(a,span) { font-weight:inherit!important; }
         html body :is(h1,h2,h3,h4,h5,h6) { line-height:1.2!important; break-after:avoid; text-wrap:balance; }
@@ -31,6 +32,11 @@ object EpubFormatting {
         html body :is(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere; }
     """.trimIndent()
 
+    val coverRules = """
+        html body :is(div,p,span,figure) { display:contents!important; }
+        html body :is(img,svg) { display:block!important; width:100%!important; height:100vh!important; object-fit:contain!important; }
+    """.trimIndent()
+
     /** Readium receives temporary, UTF-8 chapter bytes. Do not reserialize publisher markup. */
     fun readiumChapter(bytes: ByteArray, first: Boolean): ByteArray {
         if (bytes.size > 16 * 1024 * 1024) return bytes
@@ -43,10 +49,7 @@ object EpubFormatting {
             val body = Jsoup.parse(html).body()
             body.select("img,svg").size == 1 && body.text().isBlank()
         } else false
-        val rules = if (cover) """
-            html body :is(div,p,span,figure) { display:contents!important; }
-            html body :is(img,svg) { display:block!important; width:100%!important; height:100vh!important; object-fit:contain!important; }
-        """ else ""
+        val rules = if (cover) coverRules else ""
         return (html.substring(0, head) + """<style data-cloudreader-cover="$cover">$typography$rules</style>""" + html.substring(head)).toByteArray()
     }
 }

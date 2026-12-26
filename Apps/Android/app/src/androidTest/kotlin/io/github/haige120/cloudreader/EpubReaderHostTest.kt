@@ -17,6 +17,7 @@ import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withId
@@ -54,6 +55,9 @@ import java.util.zip.ZipOutputStream
 @RunWith(AndroidJUnit4::class)
 class EpubReaderHostTest {
     @Test fun chapterLinksStayDistinctFromMarkersAndNativeContentsRemainAvailable() = withReader { reader ->
+        reader.await("Chapter styles and Readium pagination must finish applying") {
+            reader.javascript("getComputedStyle(document.getElementById('marker').parentElement).textAlign === 'start'") == "true"
+        }
         val result = reader.javascript("""
             (() => {
                 const marker = document.getElementById('marker');
@@ -71,14 +75,14 @@ class EpubReaderHostTest {
         val style = JSONObject(requireNotNull(result))
         assertTrue(style.getBoolean("empty"))
         assertEquals("start", style.getString("alignment"))
-        assertEquals("none", style.getString("marker"))
+        assertEquals(style.toString(), "none", style.getString("marker"))
         assertEquals("underline", style.getString("link"))
-        assertEquals("600", style.getString("emphasis"))
+        assertEquals(style.toString(), "600", style.getString("emphasis"))
         assertEquals("0px", style.getString("note"))
         reader.tapPublication(0.5f)
         reader.await("Center tap must expose contents") { reader.controlsVisible() }
         onView(withContentDescription("Table of contents")).perform(click())
-        onView(withText("Reading fixture")).check(matches(isDisplayed())).perform(click())
+        onView(withText("Reading fixture")).inRoot(isDialog()).check(matches(isDisplayed())).perform(click())
         onView(withContentDescription("Reading progress")).check(matches(isDisplayed()))
     }
 
@@ -115,7 +119,7 @@ class EpubReaderHostTest {
         reader.tapPublication(0.5f)
         reader.await("Center tap must expose appearance") { reader.controlsVisible() }
         onView(withContentDescription("Reading appearance")).perform(click())
-        onView(withText("Page layout")).check(matches(isDisplayed()))
+        onView(withText("Page layout")).inRoot(isDialog()).check(matches(isDisplayed()))
         onView(withText("Dark")).perform(scrollTo(), click())
         onView(withText("Mono")).perform(scrollTo(), click())
         onView(withContentDescription("Larger text")).perform(scrollTo(), click())
@@ -251,7 +255,7 @@ class EpubReaderHostTest {
 
         fun changeLayout(label: String, value: String) {
             onView(withContentDescription("Reading appearance")).perform(click())
-            onView(withText(label)).perform(scrollTo(), click())
+            onView(withText(label)).inRoot(isDialog()).perform(scrollTo(), click())
             onView(withText("Done")).perform(click())
             await("The selected layout must be saved") { changes[EpubReaderAppearance.LAYOUT_KEY] == value }
         }

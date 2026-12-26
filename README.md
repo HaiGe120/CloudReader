@@ -2,22 +2,28 @@
 
 CloudReader is an **open-source, offline-first book library and reader for iOS, macOS, Android, Windows and Linux**. Import DRM-free books while keeping the original files untouched. The library works offline, with no CloudReader account or hosted backend.
 
-[iPhone and iPad on the App Store](https://apps.apple.com/app/id6825674209) · [Android 1.2.3 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.3-android-preview/CloudReader-1.2.3-android-debug.apk) · [Windows and Linux downloads](#downloads)
+[iPhone and iPad on the App Store](https://apps.apple.com/app/id6825674209) · [Android 1.2.4 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.4-unified-preview/CloudReader-1.2.4-android-debug.apk) · [Windows and Linux downloads](#downloads)
 
 ## Features
 
 - **Bring your own books.** Import DRM-free files through Files, the Android document picker or a supported share action. Read offline and pick up where you left off.
 - **Sync through your own storage.** Move books, progress, favorites and saved AI conversations between devices. Choose from Google Drive, Dropbox, pCloud, WebDAV, SFTP and platform file providers, depending on your platform.
-- **Ask questions as you read.** On iOS, macOS and Android, resume a book’s conversation or start a fresh one. Include nearby text when you want help with a passage, or turn book context off before sending. Send from the keyboard, browse your provider’s models and optionally enable web search with a compatible provider.
-- **Translate a word in place.** Select an English word and choose a target language on iPhone, iPad, Mac or Android. Android uses translation languages available on the device.
+- **Ask questions as you read.** Resume a book’s conversation or start a fresh one. Include nearby text when you want help with a passage, or turn book context off before sending. Send from the keyboard, browse your provider’s models and optionally enable web search with a compatible provider.
+- **Translate a word in place.** Select an English word and choose a target language on iPhone, iPad, Mac or Android. Android uses translation languages available on the device. Windows and Linux use the selected AI provider or a compatible local model.
 
-### Reading on Android
+### Reading on Android, Windows and Linux
+
+Use **Rename** on the featured book or open a shelf book’s **•••** menu. Renaming preserves the original file, reading position and favorites. The shelf stays in import order, while Continue Reading follows the most recently opened book.
+
+The reader includes navigation and favorites alongside appearance controls. Open **History** to switch between conversations about this book or browse all chats. Share a question on Android or save it as text on desktop. Turning off book context excludes the title, selection and excerpt from the shared question.
+
+### Android features
 
 The shelf shows embedded cover art for EPUB and FB2 books, the first image of a CBZ comic, and the first page of a PDF. Books already in your library pick up their covers automatically.
 
 Follow the system appearance or choose Light or Dark. The reader opens with its toolbar tucked away. Tap the compact progress indicator to bring the controls back.
 
-On a supported device with Gemini Nano already installed, Ask AI can answer offline. In Settings, you can explicitly save or restore your AI profile through Android Credential Manager. The saved API key is tied to the provider’s address. [Android release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.3-android-preview)
+On a supported device with Gemini Nano already installed, Ask AI can answer offline. In Settings, you can explicitly save or restore your AI profile through Android Credential Manager. The saved API key is tied to the provider’s address. [Android release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.4-unified-preview)
 
 The November 26 **iOS source preview** also adds compact progress, appearance controls and optional iCloud Keychain sharing for the AI profile. On supported Apple devices, the on-device model can answer offline and the configured provider takes over when connectivity returns. [iOS source preview](https://github.com/HaiGe120/CloudReader/releases/tag/ios-preview-2026-11-26)
 
@@ -38,13 +44,15 @@ The iOS and macOS apps share their Swift data model and sync implementation. And
 | Platform | Download | Requirements |
 | --- | --- | --- |
 | iPhone and iPad | [App Store](https://apps.apple.com/app/id6825674209) | iOS or iPadOS 26+ |
-| Android | [1.2.3 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.3-android-preview/CloudReader-1.2.3-android-debug.apk) | Android 12+ |
-| Windows | [1.2.3 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.3-desktop-preview/CloudReader-1.2.3-windows.msi) | Windows x64, unsigned installer |
-| Linux | [1.2.3 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.3-desktop-preview/CloudReader-1.2.3-linux.deb) | Debian 12 amd64 baseline |
+| Android | [1.2.4 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.4-unified-preview/CloudReader-1.2.4-android-debug.apk) | Android 12+ |
+| Windows | [1.2.4 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.4-unified-preview/CloudReader-1.2.4-windows.msi) | Windows x64, unsigned installer |
+| Linux | [1.2.4 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.4-unified-preview/CloudReader-1.2.4-linux.deb) | Debian 12 amd64 baseline |
 
-**Android upgrades.** The 1.2.3 APK uses the same debug signing certificate as 1.2.1 and 1.2.2. The public 1.2.0 APK used a different key and cannot update in place. If you use 1.2.0, keep your installation and its library data.
+**Android upgrades.** The 1.2.4 APK uses the same debug signing certificate as 1.2.1, 1.2.2 and 1.2.3. The public 1.2.0 APK used a different key and cannot update in place. If you use 1.2.0, keep your installation and its library data.
 
-Release pages include checksums and notices. The desktop preview includes shelf covers, contextual book chats and a bundled Java runtime. [Android 1.2.3 release](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.3-android-preview) · [Windows and Linux 1.2.3 release](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.3-desktop-preview) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
+[Unified 1.2.4 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.4-unified-preview) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
+
+The Android, Windows and Linux packages share one version and source revision. The release includes a combined download, individual installers, checksums, notices and desktop runtime sources.
 
 When several devices share storage, sync them one at a time. Concurrent writers using schema v1 can overwrite changes they have yet to see. [Sync contract](Contracts/v1/README.md)
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## Android, Windows and Linux 1.2.4 preview — 2026-12-26
+
+- Rename a book without changing its original file or reading position. The shelf stays in import order while Continue Reading follows your latest book.
+- Jump to a chapter or page and mark favorites in the reader. Reflowable EPUBs keep headings, emphasis and linked notes distinct from empty page markers. Desktop WebKit now opens prepared XHTML chapters correctly.
+- Android adds measured TXT pagination and comic scrolling and zoom. Windows and Linux add continuous PDF and comic scrolling, zoom, and chapter links that preserve your place.
+- Browse chat history for this book or across the library. Share the current question on Android or save it to a text file on desktop. A late answer no longer restores a deleted conversation.
+- Windows and Linux can use an existing local model server for chat and word translation, with optional fallback when the remote provider is unreachable.
+
+[Download the three-platform preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.4-unified-preview).
+
 ## Windows and Linux 1.2.3 preview — 2026-11-26
 
 - Existing and newly imported EPUB, FB2 and CBZ books display embedded cover art on the shelf. PDFs display a first-page thumbnail. Books without readable artwork keep their title card.

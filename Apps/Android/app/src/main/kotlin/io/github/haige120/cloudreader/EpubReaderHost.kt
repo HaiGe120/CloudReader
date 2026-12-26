@@ -8,6 +8,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.commitNow
 import androidx.lifecycle.lifecycleScope
+import io.github.haige120.cloudreader.core.reader.EpubFormatting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -20,6 +21,7 @@ import org.readium.r2.navigator.input.InputListener
 import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.navigator.util.DirectionalNavigationAdapter
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Layout
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.services.locateProgression
@@ -54,7 +56,7 @@ internal class EpubReaderHost(
             initialLocator = initialLocator,
             initialPreferences = appearance.toReadiumPreferences(systemDark(), wideScreen()),
             paginationListener = object : EpubNavigatorFragment.PaginationListener {
-                override fun onPageLoaded() { normalizeChapter() }
+                override fun onPageLoaded() { normalizeChapter(publication) }
             },
             configuration = EpubNavigatorFragment.Configuration(
                 selectionActionModeCallback = object : android.view.ActionMode.Callback {
@@ -120,7 +122,7 @@ internal class EpubReaderHost(
                 val chapter = locator.href.removeFragment().toString()
                 if (chapter != lastChapter) {
                     lastChapter = chapter
-                    normalizeChapter()
+                    normalizeChapter(publication)
                 }
                 val progress = locator.locations.totalProgression ?: locator.locations.progression ?: 0.0
                 chrome.setNavigation(progress, canPrevious = progress > 0, canNext = progress < 1,
@@ -139,10 +141,15 @@ internal class EpubReaderHost(
         }
     }
 
-    private fun normalizeChapter() {
+    private fun normalizeChapter(publication: Publication) {
+        if (publication.metadata.layout == Layout.FIXED) return
         val reader = navigator ?: return
         activity.lifecycleScope.launch {
-            if (!closed && reader.isAdded) reader.evaluateJavascript(NORMALIZE_CHAPTER)
+            if (!closed && reader.isAdded) {
+                val first = publication.readingOrder.firstOrNull()?.url()?.removeFragment() ==
+                    reader.currentLocator.value.href.removeFragment()
+                reader.evaluateJavascript(normalizeScript(first))
+            }
         }
     }
 
@@ -231,15 +238,19 @@ internal class EpubReaderHost(
 
         // Readium retains publisher stylesheets. Only remove justification, so
         // headings, credits, verse and other aligned passages keep their layout.
-        private val NORMALIZE_CHAPTER = """
+        private fun normalizeScript(first: Boolean) = """
             (() => {
-                const style = document.querySelector('style[data-cloudreader-cover]');
-                if (!style || !document.body || style.hasAttribute('data-applied')) return;
-                style.setAttribute('data-applied', '');
+                if (!document.body || !document.head || document.body.hasAttribute('data-cloudreader-applied')) return;
+                const cover = $first && document.body.querySelectorAll('img,svg').length === 1 && !document.body.innerText.trim();
+                // Apply in the live document, even when Readium replaces the head.
+                const style = document.createElementNS('http://www.w3.org/1999/xhtml','style');
+                style.textContent = `${EpubFormatting.typography}` + (cover ? `${EpubFormatting.coverRules}` : '');
+                document.head.appendChild(style);
+                document.body.setAttribute('data-cloudreader-applied', '');
                 const prose = Array.from(document.querySelectorAll('p,li,blockquote,dd,div'))
                     .filter(el => getComputedStyle(el).textAlign === 'justify');
                 prose.forEach(el => el.style.setProperty('text-align', 'start', 'important'));
-                if (style.getAttribute('data-cloudreader-cover') !== 'true') return;
+                if (!cover) return;
                 const svg = document.querySelector('body svg');
                 if (!svg) return;
                 if (!svg.hasAttribute('viewBox')) {

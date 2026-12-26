@@ -6,11 +6,13 @@ provide file access, credential storage, PDF rendering and WebKit. The current
 reader scope follows the enabled iOS readers: TXT, PDF, EPUB, FB2 and CBZ.
 MOBI/AZW3/CBR remain importable storage-only formats.
 
-## Windows and Linux 1.2.3 preview
+## Windows and Linux 1.2.4 preview
 
-Download the Windows x64 MSI or Debian 12 amd64 DEB from the [1.2.3 desktop release](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.3-desktop-preview). The release includes SHA-256 checksums, dependency notices and matching runtime source links. Windows uses an unsigned installer.
+Download the Windows x64 MSI or Debian 12 amd64 DEB from the [unified 1.2.4 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.4-unified-preview). The release includes SHA-256 checksums, dependency notices and matching runtime source links. Windows uses an unsigned installer.
 
-The shelf displays embedded covers and PDF first-page thumbnails. Click the reader’s progress indicator to reopen the controls. Ask AI resumes a book’s latest conversation and lets you review or exclude nearby text before sending with Ctrl+Enter. Settings offers app appearance, model browsing and optional provider web search. Word translation uses the configured AI provider.
+The shelf displays embedded covers and PDF first-page thumbnails. Click the reader’s progress indicator to reopen the controls. Ask AI resumes a book’s latest conversation and lets you review or exclude nearby text before sending with Ctrl+Enter. Settings offers app appearance, model browsing and optional provider web search. Word translation uses the configured AI provider. In Settings, choose a sync folder with the folder picker. Use Save question to write the draft or last question to a new text file.
+
+To use a model already running on your computer, open Settings → On-device AI. Choose **Local only** or opt into local fallback, enter the local model ID and its port, then save. The server must offer OpenAI-compatible chat completions at `http://127.0.0.1:PORT/v1/chat/completions`. Choose a trusted server that runs the model locally. CloudReader sends no provider API key to that server and requests no web search. Remote only remains the default. Fallback tries your configured provider first on each request and switches to the local model on a connection or name resolution failure. Authentication failures and timeouts do not trigger a second request.
 
 The existing library at `~/.cloudreader-desktop` is retained, including prototype
 properties files and UTF-16 TXT offsets. Original imported files are copied. New
@@ -72,13 +74,13 @@ Dropbox/pCloud registrations need a permitted loopback redirect. Actual consent/
 application/account and remains a separate live check.
 
 The assistant supports Responses, Chat Completions and Anthropic Messages with
-custom HTTPS endpoints. New reader-created conversations start with book context
-off. The preview shows what will be included; sending with consent saves context
-in the chat and includes it in selected-destination sync.
+custom HTTPS endpoints. New book conversations enable book context by default.
+Review the excerpt or turn off context before sending. Sending with context
+enabled saves it in the chat and includes it in selected-destination sync.
 
 ## Validation boundaries
 
-The final source `48d8b5e154bc5b101bb85051d869836e02039069`, coordinated
+The earlier 1.2.1 source `48d8b5e154bc5b101bb85051d869836e02039069`, coordinated
 run `41315984334`, passed **53 tests per OS with zero failures/errors/skips** on
 Windows Server 2022 and Debian 12. Both bundled launchers passed PDF render,
 WebKit load/page turn, actual library UI, light/dark settings and isolated-library
