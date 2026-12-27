@@ -21,6 +21,7 @@ object EpubFormatting {
         html body :is(h1,h2,h3,h4,h5,h6,strong,b,th) { font-weight:600!important; }
         html body :is(h1,h2,h3,h4,h5,h6,strong,b,th) :is(a,span) { font-weight:inherit!important; }
         html body :is(h1,h2,h3,h4,h5,h6) { line-height:1.2!important; break-after:avoid; text-wrap:balance; }
+        html body > :is(h1,h2,h3,h4,h5,h6):first-child { margin-block-start:0!important; }
         html body h1 { font-size:1.7em!important; }
         html body h2 { font-size:1.45em!important; }
         html body h3 { font-size:1.25em!important; }

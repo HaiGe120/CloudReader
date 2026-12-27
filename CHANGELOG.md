@@ -1,5 +1,15 @@
 # Changelog
 
+## Android, Windows and Linux 1.2.6 preview — 2026-12-27
+
+- The library uses the iOS shelf as its reference, with a rounded search field, cover artwork, a book count and a separate area for the current book on wide screens.
+- Books open in scrolling mode by default. Existing layout choices are preserved. The System theme follows the app appearance and the paper colors are closer to iOS.
+- Show navigation without resizing the page. Tap the slim progress strip to bring up the title, reading actions and position slider.
+- Plain text opens with the title above the first paragraph. The original file and stored character offsets stay intact. Opening a chapter at the start no longer jumps past a leading title on desktop.
+- Android EPUB shows an opening indicator for slower loads and provides chapter navigation beside the table of contents.
+
+[Download the three-platform preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.6-unified-preview).
+
 ## Android, Windows and Linux 1.2.5 preview — 2026-12-27
 
 - Turn on **Translate selected English words** in Reading settings. Highlight one word to see its translation beside the selection. Copy, Ask AI and manual translation remain available.

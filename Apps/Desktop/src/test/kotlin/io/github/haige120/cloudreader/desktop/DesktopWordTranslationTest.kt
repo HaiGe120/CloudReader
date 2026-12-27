@@ -97,13 +97,14 @@ class DesktopWordTranslationTest {
                 "credentials.plaintext" to "true"))
             val secrets = DesktopSecrets(root, settings)
             secrets.write(originKey(settings.profile().desktopOrigin()), "temporary-fixture")
-            val file = Files.writeString(root.resolve("fixture.txt"), "river and private surrounding text")
-            val book = BookRecord(newBookId(), "Private title", BookFormat.TXT, file, Instant.now())
+            val file = Files.writeString(root.resolve("fixture.txt"), "river and private surrounding text\n".repeat(120))
+            val book = BookRecord(newBookId(), "Private title", BookFormat.TXT, file, Instant.now(), localLocation = "txt:0")
+            val positions = LinkedBlockingQueue<Pair<Double, String>>()
             val frame = swing {
                 JFrame("CloudReader isolated word translation").apply {
                     add(ComposePanel().apply {
                         setContent {
-                            DesktopReader(book, root.resolve("cache"), settings, secrets, false, {}, { _, _ -> }, { _, _ -> })
+                            DesktopReader(book, root.resolve("cache"), settings, secrets, false, {}, { fraction, anchor -> positions.offer(fraction to anchor) }, { _, _ -> })
                         }
                     })
                     setSize(830, 600)
@@ -121,6 +122,29 @@ class DesktopWordTranslationTest {
             eventually("The text must be ready to select") {
                 script("window.reader !== undefined && !!document.querySelector('article')") == true
             }
+            fun viewport() = script("[innerWidth, innerHeight, scrollX, scrollY].join(',')")
+            fun headerVisible() = swing {
+                val hit = SwingUtilities.getDeepestComponentAt(frame.contentPane, frame.contentPane.width / 2, 26)
+                hit != null && hit !== panel && !SwingUtilities.isDescendingFrom(hit, panel)
+            }
+            // Wait until JavaFX has left the default unmounted 800x600 viewport.
+            eventually("The mounted WebKit viewport should match the panel") {
+                val size = swing { panel.size }
+                size.width > 0 && script("innerWidth === ${size.width} && innerHeight === ${size.height}") == true
+            }
+            assertEquals(0.0 to "txt:0", positions.poll(10, TimeUnit.SECONDS))
+            assertEquals(true, script("document.body.scrollHeight > innerHeight && scrollY === 0"))
+            val originalWidth = script("innerWidth")
+            positions.clear()
+            swing { frame.setSize(690, 520) }
+            eventually("A window resize should reflow the chapter") { script("innerWidth") != originalWidth }
+            assertEquals(0.0 to "txt:0", positions.poll(10, TimeUnit.SECONDS))
+            assertEquals("Keep the generated title above the first line", true, script("scrollY === 0"))
+            val initial = viewport()
+            assertFalse("Books open with a clear reading surface", headerVisible())
+            script("window.nativeReader.tap()")
+            eventually("Controls must sit above the WebKit view") { headerVisible() }
+            assertEquals("Opening controls must preserve the reading viewport", initial, viewport())
             script("""
                 const range = document.createRange(), content = document.querySelector('article').firstChild
                 range.setStart(content, 0); range.setEnd(content, 5)
@@ -136,6 +160,8 @@ class DesktopWordTranslationTest {
             eventually("The answer must appear in the same reader") {
                 swing { frame.find<DesktopTranslationLayer>()?.find<JTextArea>()?.let { it.isShowing && it.text == "rivière" } == true }
             }
+            eventually("Controls should make room for the translation") { !headerVisible() }
+            assertEquals("Selecting text should preserve the reading viewport", initial, viewport())
             assertEquals("river", script("String(window.getSelection())"))
             script("window.getSelection().removeAllRanges()")
             eventually("Clearing the selection should remove the translation") {

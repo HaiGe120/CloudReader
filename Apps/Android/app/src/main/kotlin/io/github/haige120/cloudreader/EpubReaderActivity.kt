@@ -1,12 +1,13 @@
 package io.github.haige120.cloudreader
 
-import android.os.Bundle
 import android.content.res.Configuration
+import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import io.github.haige120.cloudreader.domain.BookRecord
 import io.github.haige120.cloudreader.core.reader.EpubFormatting
 import io.github.haige120.cloudreader.data.toDomain
+import io.github.haige120.cloudreader.domain.BookRecord
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -17,10 +18,10 @@ import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.locateProgression
 import org.readium.r2.shared.util.Try
+import org.readium.r2.shared.util.asset.AssetRetriever
+import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.shared.util.resource.TransformingContainer
 import org.readium.r2.shared.util.resource.map
-import org.readium.r2.shared.util.http.DefaultHttpClient
-import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
 
@@ -44,9 +45,16 @@ class EpubReaderActivity : AppCompatActivity() {
         val containerId = R.id.epub_viewer_container
         chrome = NativeReaderChrome(this, containerId, showRestoreControl = true)
         chrome.setTitle("EPUB")
+        chrome.setControlsVisible(false)
         setContentView(chrome.root)
 
         if (bookId == null) { chrome.showError("Book not found."); return }
+        chrome.beginOpening()
+        // Offer Back on slow opens without flashing a toolbar over the initial page.
+        val reveal = lifecycleScope.launch {
+            kotlinx.coroutines.delay(400)
+            if (readerHost == null) chrome.setControlsVisible(true)
+        }
         lifecycleScope.launch {
             runCatching {
                 val result = app.database.libraryDao().book(bookId)?.toDomain() ?: error("Book not found.")
@@ -59,8 +67,20 @@ class EpubReaderActivity : AppCompatActivity() {
                 chrome.bindFavorite(app, result)
                 chrome.setProgress("${(result.progress * 100).toInt().coerceIn(0, 100)}%")
                 app.library.opened(result)
-                openPublication(result, containerId)
-            }.onFailure {
+                val settings = EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
+                    app.preferences.get(key)?.let { key to it }
+                }.toMap()
+                val appearance = EpubReaderAppearance.fromSettings(settings)
+                val appTheme = app.preferences.get("app.appearance") ?: "system"
+                val dark = when (appTheme) {
+                    "light" -> false
+                    "dark" -> true
+                    else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+                }
+                val palette = appearance.palette(dark)
+                chrome.setReadingColors(palette.background, palette.foreground, palette.muted)
+                openPublication(result, containerId, appearance, appTheme)
+            }.also { reveal.cancel() }.onFailure {
                 if (it is CancellationException) throw it
                 chrome.showError(it.localizedMessage ?: "This EPUB could not be opened.")
             }
@@ -68,7 +88,9 @@ class EpubReaderActivity : AppCompatActivity() {
     }
 
     @OptIn(ExperimentalReadiumApi::class)
-    private suspend fun openPublication(book: BookRecord, containerId: Int) = withContext(Dispatchers.IO) {
+    private suspend fun openPublication(
+        book: BookRecord, containerId: Int, appearance: EpubReaderAppearance, appTheme: String,
+    ) = withContext(Dispatchers.IO) {
         val file = app.library.fileFor(book) ?: error("The local book file is missing.")
         val httpClient = DefaultHttpClient()
         val assetRetriever = AssetRetriever(contentResolver, httpClient)
@@ -86,15 +108,12 @@ class EpubReaderActivity : AppCompatActivity() {
             ?.let { raw -> runCatching { Locator.fromJSON(org.json.JSONObject(raw)) }.getOrNull() }
         val savedLocator = local?.takeIf { publication.linkWithHref(it.href) != null }
             ?: book.progress.takeIf { it.isFinite() && it > 0.0 }?.let { publication.locateProgression(it.coerceAtMost(1.0)) }
-        val settings = EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
-            app.preferences.get(key)?.let { key to it }
-        }.toMap()
         withContext(Dispatchers.Main) {
             openedPublication = publication
             readerHost = EpubReaderHost(
                 this@EpubReaderActivity, chrome, containerId,
                 onSettingChanged = { key, value -> app.preferences.set(key, value) },
-                appAppearance = app.preferences.get("app.appearance") ?: "system",
+                appAppearance = appTheme,
                 onLocatorChanged = { locator -> checkpoint(locator) },
                 onSelectedText = { selected ->
                     lifecycleScope.launch {
@@ -111,13 +130,14 @@ class EpubReaderActivity : AppCompatActivity() {
                         finish()
                     }
                 },
-            ).also { it.attach(publication, savedLocator, EpubReaderAppearance.fromSettings(settings)) }
+            ).also { it.attach(publication, savedLocator, appearance) }
         }
     }
 
     private fun checkpoint(locator: Locator) {
         val fraction = locator.locations.totalProgression ?: locator.locations.progression ?: book?.progress ?: 0.0
-        chrome.setProgress((fraction * 100).toInt().coerceIn(0, 100).toString() + "%")
+        if (!fraction.isFinite()) return
+        chrome.setProgress("${(fraction.coerceIn(0.0, 1.0) * 100).roundToInt()}%")
         readerSession?.checkpoint(fraction, "readium:" + locator.toJSON())
     }
 

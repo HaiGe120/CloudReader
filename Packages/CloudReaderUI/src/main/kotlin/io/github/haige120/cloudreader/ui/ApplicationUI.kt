@@ -1,6 +1,23 @@
 package io.github.haige120.cloudreader.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -55,30 +72,43 @@ fun cloudReaderColorScheme(darkTheme: Boolean): ColorScheme =
         outline = Color(0xFF70786A),
     )
 
+private val LocalShelfDestination = compositionLocalOf<((AppDestination) -> Unit)?> { null }
+
 @Composable
 fun CloudReaderShell(destination: AppDestination, onDestination: (AppDestination) -> Unit,
     snackbar: SnackbarHostState, content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        Scaffold(containerColor = MaterialTheme.colorScheme.background,
+        val colors = MaterialTheme.colorScheme
+        val navigationBackground = if (colors.background.luminance() < .5f) Color(0xff1c1c1e) else Color(0xfffafafa)
+        Scaffold(containerColor = if (destination == AppDestination.LIBRARY) navigationBackground else colors.background,
             snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
-                if (!wide) NavigationBar {
+                if (!wide) NavigationBar(containerColor = navigationBackground, tonalElevation = 0.dp) {
                     AppDestination.entries.forEach { item -> NavigationBarItem(
                         selected = destination == item, onClick = { onDestination(item) },
+                        colors = NavigationBarItemDefaults.colors(selectedTextColor = colors.primary,
+                            selectedIconColor = colors.primary, indicatorColor = colors.primaryContainer),
                         icon = { Text(when(item) { AppDestination.LIBRARY -> "▤"; AppDestination.ASSISTANT -> "✦"; AppDestination.SETTINGS -> "⚙" }) },
                         label = { Text(item.label) }) }
                 }
             }) { insets ->
             Row(Modifier.fillMaxSize().padding(insets)) {
-                if (wide) Column(Modifier.width(170.dp).fillMaxHeight().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("CLOUDREADER", letterSpacing = 2.sp, style = MaterialTheme.typography.labelSmall)
-                    Spacer(Modifier.height(16.dp))
+                if (wide) Column(Modifier.width(170.dp).fillMaxHeight().background(navigationBackground).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (destination == AppDestination.LIBRARY) {
+                        Spacer(Modifier.height(32.dp))
+                    } else {
+                        Text("CLOUDREADER", letterSpacing = 2.sp, style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.height(16.dp))
+                    }
                     AppDestination.entries.forEach { item ->
                         if (destination == item) FilledTonalButton(onClick = { onDestination(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.label) }
                         else TextButton(onClick = { onDestination(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.label) }
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    CompositionLocalProvider(LocalShelfDestination provides onDestination) { content() }
+                }
             }
         }
     }
@@ -97,43 +127,85 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
         title = book.title
         renameID = book.id
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 760.dp && maxHeight >= 480.dp
-        val inset = if (maxWidth < 400.dp) 12.dp else 22.dp
+    val ink = MaterialTheme.colorScheme.onBackground
+    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
+    val muted = ink.copy(alpha = .68f)
+    val navigate = LocalShelfDestination.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(if (dark) Color.Black else Color(0xfff2f2f7)).drawBehind {
+        val radius = minOf(390.dp.toPx(), size.width * .74f).coerceAtLeast(1f)
+        drawRect(Brush.radialGradient(
+            listOf(if (dark) Color(0x805e4529) else Color(0x99efbe93), Color.Transparent),
+            center = Offset(size.width - radius * .33f, 0f), radius = radius))
+    }, contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= 800.dp && maxHeight >= 480.dp
+        val inset = when {
+            wide -> 30.dp
+            maxWidth < 370.dp -> 14.dp
+            else -> 22.dp
+        }
         val feature = state.continuing ?: state.ordered.firstOrNull()?.takeIf { wide }
-        Column(Modifier.fillMaxSize().padding(horizontal = inset)) {
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Library", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 30.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                TextButton(onClick = onSync, contentPadding = PaddingValues(6.dp)) { Text("Sync now") }
-                FilledTonalButton(onClick = onImport, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("+ Import") }
-            }
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                if (wide && feature != null) {
-                    Column(Modifier.weight(.38f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        FeaturedBook(feature, cover, onOpen, ::rename)
-                        Text(syncStatus, style = MaterialTheme.typography.bodyMedium)
-                        Text("${books.size} ${if (books.size == 1) "book" else "books"} · ${books.count { it.isBookmarked }} saved",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val featureWidth = minOf(400.dp, maxWidth * .38f)
+        val tight = maxWidth < 390.dp || LocalDensity.current.fontScale > 1.15f
+        Column(Modifier.widthIn(max = 1450.dp).fillMaxSize().padding(horizontal = inset)) {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("CLOUDREADER", color = muted, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                        fontSize = if (tight) 9.sp else 11.sp, lineHeight = 15.sp, maxLines = 1)
+                    Text("Library", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+                        fontSize = if (tight) 28.sp else 34.sp, lineHeight = 40.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (!wide) {
+                    ShelfAction("Sync now", onSync, Modifier.semantics { stateDescription = syncStatus }) {
+                        Text("↻", fontSize = 23.sp)
                     }
                 }
-                LazyVerticalGrid(columns = GridCells.Adaptive(140.dp), modifier = Modifier.weight(.62f).fillMaxHeight(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)) {
+                if (navigate != null) {
+                    ShelfAction("Ask AI", { navigate(AppDestination.ASSISTANT) }) {
+                        Text(if (tight) "✦" else "✦  Ask AI", fontSize = if (tight) 19.sp else 14.sp,
+                            fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                ShelfAction("+ Import", onImport) {
+                    Text(if (wide) "+ Import" else "+", fontSize = if (wide) 14.sp else 26.sp,
+                        fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                if (wide) {
+                    Column(Modifier.width(featureWidth).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        feature?.let { FeaturedBook(it, cover, onOpen, ::rename, wide = true) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(syncStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            TextButton(onClick = onSync) { Text("Sync now") }
+                        }
+                        Text("${books.size} ${if (books.size == 1) "book" else "books"} · ${books.count { it.isBookmarked }} saved",
+                            color = muted)
+                    }
+                }
+                LazyVerticalGrid(columns = GridCells.Adaptive(if (wide) 176.dp else if (tight) 128.dp else 142.dp),
+                    modifier = Modifier.weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(17.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (!wide || feature == null) {
-                                Text(syncStatus, style = MaterialTheme.typography.labelMedium)
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            if (!wide) {
+                                if (syncStatus != "Your shelf is ready offline") {
+                                    Text(syncStatus, color = muted, style = MaterialTheme.typography.labelMedium)
+                                }
                                 feature?.let { FeaturedBook(it, cover, onOpen, ::rename) }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Your shelf", fontFamily = FontFamily.Serif, fontSize = 23.sp, modifier = Modifier.weight(1f))
-                                FilterChip(selected = favoritesOnly, onClick = onFavorites, label = { Text("Favorites") })
+                            ShelfSearch(search, onSearch)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("All books", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+                                    fontSize = 25.sp, lineHeight = 30.sp, modifier = Modifier.weight(1f))
+                                FilterChip(selected = favoritesOnly, onClick = onFavorites, label = { Text("Favorites") },
+                                    shape = RoundedCornerShape(50))
+                                Text("${state.visible.size} ${if (state.visible.size == 1) "book" else "books"}",
+                                    color = muted, fontSize = 13.sp)
                             }
-                            OutlinedTextField(search, onSearch, singleLine = true, label = { Text("Search your library") },
-                                trailingIcon = if (search.isEmpty()) null else ({
-                                    TextButton(onClick = { onSearch("") }) { Text("Clear") }
-                                }), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp))
                             if (state.visible.isEmpty()) {
                                 Text(if (books.isEmpty()) "Import a book to begin." else "No books match this view.",
                                     modifier = Modifier.padding(vertical = 20.dp))
@@ -141,23 +213,35 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                         }
                     }
                     items(state.visible, key = { it.id }) { book ->
-                        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Box {
                                 BookCover(book, cover, Modifier.fillMaxWidth().aspectRatio(.72f)
                                     .clickable { onOpen(book) }.semantics { contentDescription = "Open ${book.title}" })
-                                Text(book.title, fontFamily = FontFamily.Serif, maxLines = 2, minLines = 2,
-                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onOpen(book) })
-                                Text(book.author ?: book.format.uppercase(), style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.fillMaxWidth().height(3.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconToggleButton(checked = book.isBookmarked, onCheckedChange = { onFavorite(book) },
-                                        modifier = Modifier.semantics { contentDescription = if (book.isBookmarked) "Remove favorite" else "Add favorite" }) {
-                                        Text(if (book.isBookmarked) "♥" else "♡", style = MaterialTheme.typography.titleLarge)
+                                IconToggleButton(checked = book.isBookmarked, onCheckedChange = { onFavorite(book) },
+                                    modifier = Modifier.align(Alignment.TopEnd).semantics {
+                                        contentDescription = if (book.isBookmarked) "Remove favorite" else "Add favorite"
+                                    }) {
+                                    Box(Modifier.size(27.dp).background(Color.Black.copy(alpha = .36f), CircleShape),
+                                        contentAlignment = Alignment.Center) {
+                                        Text(if (book.isBookmarked) "♥" else "♡", color = Color.White, fontSize = 17.sp)
                                     }
-                                    Spacer(Modifier.weight(1f))
-                                    Text("${(book.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                                    BookMenu(book, onRename = { rename(book) }, onAsk = { onAsk(book) }, onRemove = { removing = book })
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).clickable { onOpen(book) }.padding(vertical = 3.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(book.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(book.author ?: book.format.uppercase(), fontSize = 10.sp, lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = muted,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                BookMenu(book, onRename = { rename(book) }, onAsk = { onAsk(book) }, onRemove = { removing = book })
+                            }
+                            if (book.progress > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.weight(1f).height(3.dp))
+                                    Text("${(book.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = muted)
                                 }
                             }
                         }
@@ -200,21 +284,27 @@ private fun BookMenu(book: BookRecord, onRename: () -> Unit, onAsk: () -> Unit, 
 
 @Composable
 private fun FeaturedBook(book: BookRecord, cover: @Composable (BookRecord) -> ImageBitmap?,
-    onOpen: (BookRecord) -> Unit, onRename: (BookRecord) -> Unit) {
+    onOpen: (BookRecord) -> Unit, onRename: (BookRecord) -> Unit, wide: Boolean = false) {
     Card(onClick = { onOpen(book) }, shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+        colors = CardDefaults.cardColors(
+            containerColor = if (wide) Color(0xff26403d) else MaterialTheme.colorScheme.surface.copy(alpha = .72f),
+            contentColor = if (wide) Color.White else MaterialTheme.colorScheme.onSurface)) {
+        Row(Modifier.fillMaxWidth().then(if (wide) Modifier.background(Brush.linearGradient(
+            listOf(Color(0xff45635c), Color(0xff26403d)))) else Modifier).padding(16.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             BookCover(book, cover, Modifier.width(72.dp).height(102.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (book.lastOpenedAt == null) "READY TO READ" else "CONTINUE READING",
                     style = MaterialTheme.typography.labelSmall, letterSpacing = 1.sp)
                 Text(book.title, fontFamily = FontFamily.Serif, fontSize = 22.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.fillMaxWidth(),
+                    color = if (wide) Color.White else MaterialTheme.colorScheme.primary,
+                    trackColor = if (wide) Color.White.copy(alpha = .22f) else MaterialTheme.colorScheme.surfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${book.format.uppercase()} · ${(book.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.weight(1f))
-                    TextButton(onClick = { onRename(book) }, contentPadding = PaddingValues(2.dp)) { Text("Rename") }
+                    TextButton(onClick = { onRename(book) }, contentPadding = PaddingValues(2.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = if (wide) Color.White else MaterialTheme.colorScheme.primary)) { Text("Rename") }
                 }
             }
         }
@@ -222,23 +312,84 @@ private fun FeaturedBook(book: BookRecord, cover: @Composable (BookRecord) -> Im
 }
 
 @Composable
+private fun ShelfAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onBackground
+    val shape = RoundedCornerShape(50)
+    Box(modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clip(shape)
+        .background(Color.White.copy(alpha = if (ink.luminance() > .5f) .10f else .42f))
+        .border(1.dp, ink.copy(alpha = .12f), shape)
+        .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label }
+        .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { content() }
+}
+
+@Composable
+private fun ShelfSearch(search: String, onSearch: (String) -> Unit) {
+    val ink = MaterialTheme.colorScheme.onBackground
+    val shape = RoundedCornerShape(16.dp)
+    val label = "Search your library"
+    BasicTextField(value = search, onValueChange = onSearch, singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = ink),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = label }
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = .55f), shape)
+            .border(1.dp, ink.copy(alpha = .11f), shape).padding(horizontal = 15.dp),
+        decorationBox = { field ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Canvas(Modifier.size(18.dp)) {
+                    val accent = ink.copy(alpha = .55f)
+                    val stroke = 1.6.dp.toPx()
+                    drawCircle(accent, size.width * .34f, Offset(size.width * .4f, size.height * .4f), style = Stroke(stroke))
+                    drawLine(accent, Offset(size.width * .65f, size.height * .65f), Offset(size.width, size.height), stroke)
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (search.isEmpty()) Text(label, color = ink.copy(alpha = .55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    field()
+                }
+                if (search.isNotEmpty()) TextButton(onClick = { onSearch("") }) { Text("Clear") }
+            }
+        })
+}
+
+private val coverColors = listOf(
+    Color(0xff4f6b63) to Color(0xff294540),
+    Color(0xffb3614a) to Color(0xff6b332b),
+    Color(0xff63709c) to Color(0xff3b456b),
+    Color(0xffba9966) to Color(0xff78593b),
+    Color(0xff916b78) to Color(0xff574057),
+)
+
+@Composable
 private fun BookCover(book: BookRecord, cover: @Composable (BookRecord) -> ImageBitmap?, modifier: Modifier) {
     val artwork = cover(book)
-    val style = modifier.clip(RoundedCornerShape(10.dp))
+    val shape = RoundedCornerShape(17.dp)
+    val style = modifier.shadow(7.dp, shape).clip(shape)
     if (artwork != null) {
         Image(artwork, contentDescription = null, contentScale = ContentScale.Fit,
             modifier = style.background(MaterialTheme.colorScheme.surfaceVariant))
     } else {
-        val swatches = listOf(0xFF436352, 0xFF80654B, 0xFF526D74, 0xFF8B5B50, 0xFF685974)
-        val color = Color(swatches[(book.id.hashCode() and Int.MAX_VALUE) % swatches.size])
-        BoxWithConstraints(style.background(Brush.linearGradient(listOf(color, Color(0xff232822)))).padding(10.dp)) {
-            if (maxWidth > 90.dp) Text("CLOUDREADER", color = Color.White.copy(alpha = .8f), fontSize = 8.sp, letterSpacing = 1.sp)
-            Text(book.title, modifier = Modifier.align(Alignment.CenterStart), color = Color.White, fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.SemiBold, fontSize = if (maxWidth > 90.dp) 18.sp else 12.sp,
-                lineHeight = if (maxWidth > 90.dp) 22.sp else 14.sp,
-                maxLines = if (maxWidth > 90.dp) 4 else 3, overflow = TextOverflow.Ellipsis)
-            Text(book.format.uppercase(), modifier = Modifier.align(Alignment.BottomStart), color = Color.White,
-                style = MaterialTheme.typography.labelSmall)
+        // Swift UUID.uuidString uses uppercase hexadecimal digits.
+        val pair = coverColors[book.id.uppercase().sumOf { it.code } % coverColors.size]
+        BoxWithConstraints(style.background(Brush.linearGradient(listOf(pair.first, pair.second)))) {
+            val compact = maxWidth <= 90.dp
+            val ruleWidth = maxWidth * .42f
+            val padding = if (compact) 6.dp else 14.dp
+            Box(Modifier.fillMaxHeight().width(7.dp).background(Color.Black.copy(alpha = .13f)))
+            Column(Modifier.fillMaxSize().padding(start = 7.dp).padding(padding),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Canvas(Modifier.size(if (compact) 15.dp else 20.dp)) {
+                    val ink = Color.White.copy(alpha = .78f)
+                    val w = size.width * .75f
+                    drawRoundRect(ink, size = Size(w, size.height), cornerRadius = CornerRadius(2.dp.toPx()),
+                        style = Stroke(1.2.dp.toPx()))
+                    drawLine(ink, Offset(0f, size.height * .82f), Offset(w, size.height * .82f), 1.2.dp.toPx())
+                    drawLine(ink, Offset(w * .19f, 0f), Offset(w * .19f, size.height * .82f), 1.dp.toPx())
+                }
+                Spacer(Modifier.weight(1f))
+                Text(book.title, color = Color.White, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
+                    fontSize = if (compact) 11.sp else 15.sp, lineHeight = if (compact) 14.sp else 18.sp,
+                    maxLines = if (compact) 1 else 3, overflow = TextOverflow.Ellipsis)
+                Box(Modifier.width(ruleWidth).height(1.dp).background(Color.White.copy(alpha = .68f)))
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ package io.github.haige120.cloudreader.core.reader
 object ReflowScript {
     val script = """
 (function(){
- let mode='PAGE',gap=32,stride=innerWidth+32, columns=1, configured=false, lastConfig,pendingRestore=null,configEpoch=0,restoreEpoch=0;
+ let mode='PAGE',gap=28,stride=innerWidth+28, columns=1, configured=false, lastConfig,pendingRestore=null,configEpoch=0,restoreEpoch=0;
  const typography=`${EpubFormatting.typography}
     body * { max-width:100%; box-sizing:border-box; }
     img { max-width:100%; max-height:90vh; object-fit:contain; }
@@ -25,7 +25,10 @@ object ReflowScript {
  // Keep the passage that was reported before that resize until the reader moves.
  let passage=null, restoredY=null;
  const currentPassage=()=>{if(passage===null)passage=textAnchor();return passage;};
- const restoreAnchor=offset=>{passage=offset;const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(offset<node.length){const range=document.createRange();range.setStart(node,offset);range.setEnd(node,Math.min(node.length,offset+1));const rect=range.getBoundingClientRect();if(mode==='SCROLL'){scrollTo(0,scrollY+rect.top);restoredY=scrollY;}else scrollTo(Math.floor((scrollX+rect.left)/stride)*stride,0);report();return;}offset-=node.length;}report();};
+ const restoreAnchor=offset=>{passage=offset;
+    // A zero anchor includes the chapter heading, cover, or generated title above the first text node.
+    if(offset===0){scrollTo(0,0);restoredY=mode==='SCROLL'?0:null;report();return;}
+    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(offset<node.length){const range=document.createRange();range.setStart(node,offset);range.setEnd(node,Math.min(node.length,offset+1));const rect=range.getBoundingClientRect();if(mode==='SCROLL'){scrollTo(0,scrollY+rect.top);restoredY=scrollY;}else scrollTo(Math.floor((scrollX+rect.left)/stride)*stride,0);report();return;}offset-=node.length;}report();};
  let timer;
  const report=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(pendingRestore||innerWidth<=0||innerHeight<=0)return;const pages=mode==='SCROLL'?Math.max(1,Math.ceil(scrollElement().scrollHeight/innerHeight)):Math.max(1,Math.ceil((scrollElement().scrollWidth+gap)/stride));const physical=mode==='SCROLL'?Math.floor(scrollY/innerHeight)+1:Math.round(scrollX/stride)*columns+1;nativeReader.location(Math.max(0,Math.min(1,progress())),physical,mode==='SCROLL'?pages:pages*columns,currentPassage());},150);};
  const showFragment=id=>{
@@ -48,10 +51,11 @@ object ReflowScript {
  },
  restoreSource(offset){restoreEpoch++;pendingRestore={anchor:Math.max(0,offset)};requestAnimationFrame(applyPending);},
  configure(size,font,bg,fg,layout){const epoch=++configEpoch,restoration=restoreEpoch,target=pendingRestore;const hadConfig=configured;const anchor=hadConfig?currentPassage():0;configured=true;lastConfig=[size,font,bg,fg,layout];mode=layout;columns=layout==='SPREAD'&&innerWidth>=700?2:1;stride=innerWidth+gap;
+ const margin=Math.max(22,Math.min(42,innerWidth*.045));
  let style=document.getElementById('reader-style');if(!style){style=document.createElementNS('http://www.w3.org/1999/xhtml','style');style.id='reader-style';document.head.appendChild(style);}
  style.textContent=typography+'html,body{margin:0;background:'+bg+';color:'+fg+';font:'+size+'px/1.5 '+font+';overflow-wrap:anywhere;}'+
-   (layout==='SCROLL'?'body{padding:24px;max-width:900px;margin:auto;}':
-   'html{overflow:hidden;}body{width:100vw;height:100vh;column-width:'+((innerWidth-gap*(columns-1))/columns)+'px;column-gap:'+gap+'px;column-fill:auto;}body>:not(img){padding-inline:24px;}');
+   (layout==='SCROLL'?'body{padding:0 '+margin+'px;max-width:780px;margin:auto;}':
+   'html{overflow:hidden;}body{width:100vw;height:100vh;column-width:'+((innerWidth-gap*(columns-1))/columns)+'px;column-gap:'+gap+'px;column-fill:auto;}body>:not(img){padding-inline:'+margin+'px;}');
  requestAnimationFrame(()=>{if(epoch!==configEpoch)return;if(pendingRestore)applyPending();else if(restoration!==restoreEpoch)return;else if(target){pendingRestore=target;applyPending();}else if(hadConfig)restoreAnchor(anchor);else report();});},
  restore(fraction){restoreEpoch++;pendingRestore={fraction:Math.max(0,Math.min(1,fraction))};requestAnimationFrame(applyPending);},
  turn(direction){const current=mode==='SCROLL'?scrollY:scrollX;const amount=mode==='SCROLL'?innerHeight*.85:stride;const target=Math.max(0,Math.min(extent(),current+direction*amount));if(Math.abs(target-current)<2){nativeReader.boundary(direction);return;}passage=null;restoredY=null;if(mode==='SCROLL')scrollTo(0,target);else scrollTo(target,0);report();}

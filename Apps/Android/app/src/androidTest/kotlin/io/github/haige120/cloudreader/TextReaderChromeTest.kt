@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -120,10 +121,22 @@ class TextReaderChromeTest {
                 )
             }
         }
-        compose.onNodeWithText("Show controls", substring = true).performClick()
+        fun viewport(): List<Int> {
+            var bounds = emptyList<Int>()
+            onView(isAssignableFrom(ScrollView::class.java)).check { view, missing ->
+                if (missing != null) throw missing
+                val xy = IntArray(2).also(view::getLocationOnScreen)
+                bounds = listOf(xy[0], xy[1], view.width, view.height, view.scrollY)
+            }
+            return bounds
+        }
+        val initial = viewport()
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
+        compose.onNodeWithContentDescription("Close book").assertIsDisplayed()
+        assertEquals("Controls must leave text and scroll position fixed", initial, viewport())
         compose.onNodeWithContentDescription("Add to favorites").performClick()
         compose.onNodeWithContentDescription("Remove from favorites").assertIsDisplayed()
-        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithContentDescription("Next page").performClick()
         compose.waitUntil(5_000) { progress.value > 0 }
         compose.onNodeWithContentDescription("Reading progress").assertIsDisplayed()
     }
@@ -161,7 +174,7 @@ class TextReaderChromeTest {
                 )
             }
         }
-        compose.onNodeWithText("Show controls", substring = true).performClick()
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
         compose.onNodeWithText("Page color").assertDoesNotExist()
         compose.onNodeWithText("Serif").assertDoesNotExist()
         compose.onNodeWithContentDescription("Reading appearance").performClick()
@@ -194,11 +207,11 @@ class TextReaderChromeTest {
                 )
             }
         }
-        compose.onNodeWithText("Show controls", substring = true).performClick()
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
         onView(isAssignableFrom(ScrollView::class.java)).perform(click())
         awaitHidden()
         compose.onNodeWithContentDescription("Close book").assertDoesNotExist()
-        compose.onNodeWithText("Show controls", substring = true).performClick()
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
         compose.onNodeWithContentDescription("Reading appearance").assertIsDisplayed()
         onView(isAssignableFrom(ScrollView::class.java)).perform(swipeUp())
         compose.runOnIdle { assertTrue("A native scroll must advance the reading position", lastOffset > 0) }
@@ -232,20 +245,20 @@ class TextReaderChromeTest {
         }
         awaitHidden()
         awaitMeasuredPage()
-        compose.onNodeWithText("Next").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Next page").assertDoesNotExist()
         // Find the native page by its text rather than touching the restore button overlay.
         onView(isRoot()).perform(swipeLeft())
         compose.runOnIdle { assertTrue("Horizontal paging must remain active with hidden controls", lastOffset > 0) }
         var hiddenOffset = 0
         compose.runOnIdle { hiddenOffset = lastOffset }
-        compose.onNodeWithText("Show controls", substring = true).performClick()
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
         awaitMeasuredPage()
-        compose.onNodeWithText("Next").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Next page").assertIsDisplayed()
         assertVisibleTextContains(hiddenOffset)
     }
 
     private fun awaitHidden() {
-        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithText("Show controls", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithContentDescription("Show reading controls").fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun awaitMeasuredPage() {

@@ -116,7 +116,7 @@ class EpubReaderHostTest {
         onView(withContentDescription("Reading progress")).check(matches(isDisplayed()))
     }
 
-    @Test fun centerTapRestoresFullyHiddenControlsAndEdgeTapsStillTurnPages() = withReader { reader ->
+    @Test fun centerTapRestoresFullyHiddenControlsAndEdgeTapsStillTurnPages() = withReader("single") { reader ->
         onView(withText("Show controls")).check(doesNotExist())
         onView(withContentDescription("Show reading controls")).check(doesNotExist())
         onView(withContentDescription("Back to library")).check(matches(not(isDisplayed())))
@@ -145,7 +145,7 @@ class EpubReaderHostTest {
         assertTrue("The real publication, rather than an empty shell, must remain visible", reader.css().getInt("paragraphs") >= 80)
     }
 
-    @Test fun appearancePanelChangesRealPublicationTypographyColorsAndAllPageModes() = withReader { reader ->
+    @Test fun appearancePanelChangesRealPublicationTypographyColorsAndAllPageModes() = withReader("single") { reader ->
         reader.tapPublication(0.5f)
         reader.await("Center tap must expose appearance") { reader.controlsVisible() }
         onView(withContentDescription("Reading appearance")).perform(click())
@@ -161,8 +161,8 @@ class EpubReaderHostTest {
         }
         reader.await("The publication must use the selected theme and font") {
             val css = reader.css()
-            css.optString("background") == "rgb(35, 35, 34)" &&
-                css.optString("foreground") == "rgb(229, 225, 216)" &&
+            css.optString("background") == "rgb(19, 20, 22)" &&
+                css.optString("foreground") == "rgb(224, 222, 214)" &&
                 css.optString("font").contains("monospace", ignoreCase = true)
         }
         reader.onMain {
@@ -202,7 +202,7 @@ class EpubReaderHostTest {
         var expectedColumns = "1"
         reader.onMain {
             val widthDp = reader.navigator().publicationView.width / reader.activity.resources.displayMetrics.density
-            expectedColumns = if (widthDp >= 600f) "2" else "1"
+            expectedColumns = if (widthDp >= 700f) "2" else "1"
         }
         reader.await("Two pages must apply Readium's column policy") {
             val css = reader.css()
@@ -211,7 +211,7 @@ class EpubReaderHostTest {
         }
         reader.onMain {
             val widthDp = reader.navigator().publicationView.width / reader.activity.resources.displayMetrics.density
-            val expected = if (widthDp >= 600f) ColumnCount.TWO else ColumnCount.ONE
+            val expected = if (widthDp >= 700f) ColumnCount.TWO else ColumnCount.ONE
             assertEquals("Two pages must adapt to the actual viewport width", expected, reader.navigator().settings.value.columnCount)
         }
         reader.await("Changing columns must retain the source passage") { samePassage(singlePassage, reader.locator()) }
@@ -221,7 +221,7 @@ class EpubReaderHostTest {
     private fun samePassage(before: Locator, after: Locator): Boolean =
         before.href == after.href && kotlin.math.abs((before.locations.progression ?: 0.0) - (after.locations.progression ?: 0.0)) < 0.08
 
-    private fun withReader(block: (FixtureReader) -> Unit) {
+    private fun withReader(layout: String = "scroll", block: (FixtureReader) -> Unit) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val directory = File(context.cacheDir, "epub-host-ui-${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val file = createPublication(directory)
@@ -247,7 +247,7 @@ class EpubReaderHostTest {
                         onLocatorChanged = {},
                         onHighlight = { text, anchor -> reader.highlight = text to anchor },
                     )
-                    reader.host.attach(publication, initialLocator = null, appearance = EpubReaderAppearance(theme = "light"))
+                    reader.host.attach(publication, initialLocator = null, appearance = EpubReaderAppearance(theme = "light", layout = layout))
                 }
                 try {
                     reader.await("The real EPUB document must finish loading", 20_000) { reader.css().optInt("paragraphs") >= 80 }

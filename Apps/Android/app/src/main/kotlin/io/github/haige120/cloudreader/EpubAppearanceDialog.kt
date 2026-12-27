@@ -1,10 +1,11 @@
 package io.github.haige120.cloudreader
 
 import android.app.Dialog
-import android.content.res.Configuration
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -17,6 +18,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatDialog
 import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.AppCompatRadioButton
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.fragment.app.FragmentActivity
 
@@ -24,6 +26,7 @@ import androidx.fragment.app.FragmentActivity
 internal fun showEpubAppearanceDialog(
     activity: FragmentActivity,
     appearance: EpubReaderAppearance,
+    systemDark: Boolean,
     showTypography: Boolean = true,
     onChanged: (String, String) -> Unit,
 ): Dialog {
@@ -32,9 +35,22 @@ internal fun showEpubAppearanceDialog(
     val density = activity.resources.displayMetrics.density
     fun dp(value: Int) = (value * density).toInt()
     var current = appearance
-    val isNight = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    val paper = if (isNight) 0xFF232322.toInt() else 0xFFFFFDF8.toInt()
-    val ink = if (isNight) 0xFFE5E1D8.toInt() else 0xFF292621.toInt()
+    val isNight = ColorUtils.calculateLuminance(appearance.palette(systemDark).background) < 0.179
+    val paper = if (isNight) 0xFF1C1C1E.toInt() else 0xFFF2F2F7.toInt()
+    val ink = if (isNight) 0xFFF5F5F7.toInt() else 0xFF171719.toInt()
+    val accent = if (isNight) 0xFF9ED6BF.toInt() else 0xFF2E6352.toInt()
+    fun rounded(color: Int) = GradientDrawable().apply {
+        cornerRadius = dp(14).toFloat()
+        setColor(color)
+    }
+    fun button(label: String) = AppCompatButton(activity).apply {
+        text = label
+        isAllCaps = false
+        textSize = 17f
+        setPadding(dp(6), 0, dp(6), 0)
+        setTextColor(accent)
+        background = rounded(ColorUtils.setAlphaComponent(accent, 24))
+    }
 
     fun label(text: String, size: Float = 14f): TextView = TextView(activity).apply {
         this.text = text
@@ -50,8 +66,7 @@ internal fun showEpubAppearanceDialog(
     val title = label("Reading appearance", 20f).apply { setTypeface(Typeface.SERIF, Typeface.BOLD) }
     ViewCompat.setAccessibilityHeading(title, true)
     header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    header.addView(AppCompatButton(activity).apply {
-        text = "Done"
+    header.addView(button("Done").apply {
         setOnClickListener { dialog.dismiss() }
     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
     panel.addView(header)
@@ -75,7 +90,10 @@ internal fun showEpubAppearanceDialog(
         onChanged(key, value)
     }
     fun choices(options: List<Pair<String, String>>, selected: String, onSelected: (String) -> Unit): RadioGroup {
-        val group = RadioGroup(activity).apply { orientation = RadioGroup.HORIZONTAL }
+        val group = RadioGroup(activity).apply {
+            orientation = RadioGroup.HORIZONTAL
+            background = rounded(ColorUtils.setAlphaComponent(ink, 14))
+        }
         options.forEach { (value, title) ->
             group.addView(AppCompatRadioButton(activity).apply {
                 id = View.generateViewId()
@@ -84,14 +102,21 @@ internal fun showEpubAppearanceDialog(
                 contentDescription = title
                 textSize = 14f
                 minHeight = dp(48)
-                setTextColor(ink)
+                minWidth = dp(48)
+                setPadding(dp(8), 0, dp(8), 0)
+                buttonDrawable = null
+                gravity = Gravity.CENTER
+                val checked = intArrayOf(android.R.attr.state_checked)
+                background = StateListDrawable().apply { addState(checked, rounded(accent)) }
+                setTextColor(ColorStateList(arrayOf(checked, intArrayOf()), intArrayOf(paper, ink)))
                 isChecked = value == selected
-            }, RadioGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }, RadioGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         group.setOnCheckedChangeListener { radioGroup, checkedId ->
             radioGroup.findViewById<View>(checkedId)?.tag?.toString()?.let(onSelected)
         }
         body.addView(HorizontalScrollView(activity).apply {
+            isFillViewport = true
             isHorizontalScrollBarEnabled = false
             addView(group)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -102,7 +127,9 @@ internal fun showEpubAppearanceDialog(
     choices(listOf("scroll" to "Scrolling", "single" to "One page", "facing" to "Two pages"), current.layout) {
         change(EpubReaderAppearance.LAYOUT_KEY, it)
     }
-    body.addView(label("Two pages use wide screens and show one page on compact screens. Fixed-layout books keep their original typography.", 12f))
+    body.addView(label("Two pages appear side by side on wide screens.", 12f).apply {
+        setPadding(0, dp(6), 0, 0)
+    })
 
     section("Page color")
     val customColors = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -161,13 +188,11 @@ internal fun showEpubAppearanceDialog(
             smaller.isEnabled = current.fontSize > 14
             larger.isEnabled = current.fontSize < 38
         }
-        smaller = AppCompatButton(activity).apply {
-            text = "−"
+        smaller = button("−").apply {
             contentDescription = "Smaller text"
             setOnClickListener { change("reader.fontSize", (current.fontSize - 1).coerceAtLeast(14).toString()); refreshSize() }
         }
-        larger = AppCompatButton(activity).apply {
-            text = "+"
+        larger = button("+").apply {
             contentDescription = "Larger text"
             setOnClickListener { change("reader.fontSize", (current.fontSize + 1).coerceAtMost(38).toString()); refreshSize() }
         }
@@ -175,8 +200,10 @@ internal fun showEpubAppearanceDialog(
         sizeRow.addView(sizeValue, LinearLayout.LayoutParams(dp(62), dp(48)))
         sizeRow.addView(larger, LinearLayout.LayoutParams(dp(48), dp(48)))
         refreshSize()
-        body.addView(sizeRow)
-        body.addView(label("Typography and page colors also apply to text books.", 12f))
+        body.addView(sizeRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        body.addView(label("Text books share these settings. Fixed-layout books keep their original typography.", 12f))
     }
 
     dialog.setContentView(panel)

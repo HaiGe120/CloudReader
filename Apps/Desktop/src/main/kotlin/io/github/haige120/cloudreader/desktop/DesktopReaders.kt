@@ -1,5 +1,6 @@
 package io.github.haige120.cloudreader.desktop
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -17,6 +18,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.awt.RenderSettings
 import io.github.haige120.cloudreader.core.application.*
 import io.github.haige120.cloudreader.core.reader.*
 import io.github.haige120.cloudreader.ui.*
@@ -26,7 +30,6 @@ import java.awt.Color
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.*
-import kotlin.math.roundToInt
 
 @Composable
 fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secrets: DesktopSecrets, appDark: Boolean, onClose: () -> Unit,
@@ -38,19 +41,15 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     var appearanceOpen by remember { mutableStateOf(false) }
     var chaptersOpen by remember { mutableStateOf(false) }
     var favorite by remember(book.isFavorite) { mutableStateOf(book.isFavorite) }
-    var appearance by remember { mutableStateOf(ReadingAppearance(
-        fontSize = settings.get("reader.fontSize","20").toIntOrNull() ?: 20,
-        family = settings.get("reader.fontFamily","Serif"), theme = settings.get("reader.theme","System"),
-        layout = runCatching { ReaderLayout.valueOf(settings.get("reader.layout","PAGE")) }.getOrDefault(ReaderLayout.PAGE),
-        customBackground=settings.get("reader.customBackground","#fffdf7"),customForeground=settings.get("reader.customForeground","#292621")).validated()) }
+    var appearance by remember { mutableStateOf(settings.readerAppearance()) }
     var status by remember { mutableStateOf("Opening…") }
     var chapter by remember { mutableIntStateOf(0) }
     var openError by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableDoubleStateOf(book.progress.takeIf(Double::isFinite)?.coerceIn(0.0,1.0) ?: 0.0) }
     var host by remember { mutableStateOf<DesktopReaderHost?>(null) }
-    val resolved = if (appearance.theme == "System") appearance.copy(theme = if (appDark) "Dark" else "Light") else appearance.validated()
+    val resolved = appearance.resolveSystem(appDark)
     val paper = ComposeColor(Color.decode(resolved.paperColor()).rgb)
-    val ink = if (paper.luminance() < .179f) ComposeColor.White else ComposeColor.Black
+    val ink = ComposeColor(Color.decode(resolved.inkColor()).rgb)
     val chrome = cloudReaderColorScheme(paper.luminance() < .179f).copy(surface = paper, onSurface = ink, primary = ink)
     var attempt by remember { mutableIntStateOf(0) }
     val prepared by key(attempt) {
@@ -68,8 +67,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                                 val dir = Files.createTempDirectory(Files.createDirectories(cache), "text-").toFile()
                                 temporary = dir
                                 val file = java.io.File(dir,"text.html")
-                                val escaped = text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
-                                file.writeText("<html><head><meta charset=\"utf-8\"></head><body><article style=\"white-space:pre-wrap\">$escaped</article></body></html>")
+                                file.writeText(plainTextDocument(book.title, text))
                                 PreparedPublication(dir, listOf(PublicationChapter(book.title,file)))
                             }
                             BookFormat.PDF -> PreparedPublication(cache.toFile())
@@ -94,24 +92,20 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     val actions = remember(overlay) {
         ReaderActions(toggle = { controls = !controls }, ask = { text, nearby -> latestAsk(text, nearby) },
             translate = { overlay?.clear(); translation = ReaderTranslation.englishWord(it) ?: it.trim() },
-            highlight = overlay?.let { it::highlight },
+            highlight = overlay?.let { layer ->
+                { selection ->
+                    if (selection != null) controls = false
+                    layer.highlight(selection)
+                }
+            },
             note = { overlay?.clear(); note = it }, failed = { overlay?.clear(); openError = it })
     }
     val publication = prepared?.getOrNull()
     MaterialTheme(colorScheme = chrome) {
-        Column(Modifier.fillMaxSize()) {
-            if (controls) ReaderToolbar(book.title, status, onClose, { host?.previous() }, { host?.next() },
-                { appearanceOpen = true }, { host?.selection(actions.ask) }, { controls = false },
-                onTranslate = if (book.format != BookFormat.CBZ) {
-                    { host?.selectedText(actions.translate) }
-                } else null,
-                isFavorite = favorite, onToggleFavorite = {
-                    favorite = !favorite
-                    onFavorite(favorite)
-                })
+        Box(Modifier.fillMaxSize().background(paper), contentAlignment = Alignment.Center) {
             val result = prepared
             if (result == null || result.isFailure || openError != null) {
-                Column(Modifier.weight(1f).fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
                     if (result == null) CircularProgressIndicator()
                     else Text(openError ?: result.exceptionOrNull()?.message ?: "Could not open this book.")
@@ -137,25 +131,52 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                             when (book.format) {
                                 BookFormat.PDF -> PdfDesktopHost(book, { status = it }, update, actions)
                                 BookFormat.CBZ -> ComicDesktopHost(book, publication, { status = it }, update, actions)
-                                else -> ReflowDesktopHost(book, publication, { status = it }, update, actions.toggle, actions)
+                                else -> ReflowDesktopHost(book, publication, { status = it }, update, actions.toggle, actions, resolved)
                             }
-                        }.onSuccess { if (active) host = it else it.close() }
-                            .onFailure { if (active) openError = it.message ?: "Couldn’t start the reader." }
+                        }.onSuccess { reader ->
+                            if (active) {
+                                reader.appearance(resolved)
+                                host = reader
+                            } else reader.close()
+                        }.onFailure { if (active) openError = it.message ?: "Couldn’t start the reader." }
                     }
                     onDispose { active = false; host?.close(); host = null }
                 }
                 val reader = host
                 if (reader == null) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    CircularProgressIndicator()
                 } else {
-                    SwingPanel(factory = { overlay?.attach(reader.component) ?: reader.component },
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        update = {
-                            reader.appearance(resolved)
-                            overlay?.theme(paper.luminance() < .179f)
-                        }, background = paper)
-                    ReaderProgress(controls, progress, reader, chapter, publication.chapters.size, fixed,
-                        showControls = { controls = true }, showChapters = { chaptersOpen = true })
+                    val header = rememberUpdatedState<@Composable () -> Unit> {
+                        MaterialTheme(colorScheme = chrome) {
+                            ReaderHeader(book.title, favorite, onClose, onAsk = { reader.selection(actions.ask) },
+                                onFavorite = { favorite = !favorite; onFavorite(favorite) },
+                                onAppearance = { appearanceOpen = true }, onHide = { controls = false },
+                                onTranslate = if (book.format != BookFormat.CBZ) {
+                                    { reader.selectedText(actions.translate) }
+                                } else null)
+                        }
+                    }
+                    val footer = rememberUpdatedState<@Composable () -> Unit> {
+                        MaterialTheme(colorScheme = chrome) {
+                            if (!controls) CompactReadingProgress(progress) { controls = true }
+                            else ReaderNavigation(progress, status.substringAfterLast(" · "), reader::previous, reader::next, reader::seek,
+                                extra = when {
+                                    fixed -> { { ZoomControls(reader) } }
+                                    reader is ReflowDesktopHost && publication.chapters.size > 1 -> { {
+                                        ChapterControls(reader, chapter, publication.chapters) { chaptersOpen = true }
+                                    } }
+                                    else -> null
+                                })
+                        }
+                    }
+                    SwingPanel(factory = {
+                        ReaderSurface(overlay?.attach(reader.component) ?: reader.component,
+                            fixed || publication.chapters.size > 1, { header.value() }, { footer.value() })
+                    }, modifier = Modifier.fillMaxSize(), update = {
+                        reader.appearance(resolved)
+                        overlay?.theme(paper.luminance() < .179f)
+                        it.update(controls, Color.decode(resolved.paperColor()))
+                    }, background = paper)
                 }
             }
         }
@@ -189,53 +210,102 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     }, showTypography = !fixed) { appearanceOpen = false }
 }
 
-@Composable
-private fun ReaderProgress(controls: Boolean, progress: Double, reader: DesktopReaderHost, chapter: Int, chapters: Int,
-    fixed: Boolean, showControls: () -> Unit, showChapters: () -> Unit) {
-    var preview by remember(controls) { mutableStateOf<Float?>(null) }
-    val value = preview ?: progress.toFloat()
-    val label = "${(value * 100).roundToInt()}%"
-    Surface {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically) {
-            if (controls) {
-                if (chapters > 1 && reader is ReflowDesktopHost) {
-                    IconButton(onClick = { reader.openChapter(chapter - 1) }, enabled = chapter > 0,
-                        modifier = Modifier.semantics { contentDescription = "Previous chapter" }) { Text("«") }
-                    TextButton(onClick = showChapters) { Text("Contents · ${chapter + 1}/$chapters") }
-                    IconButton(onClick = { reader.openChapter(chapter + 1) }, enabled = chapter < chapters - 1,
-                        modifier = Modifier.semantics { contentDescription = "Next chapter" }) { Text("»") }
-                }
-                if (fixed) {
-                    TextButton(onClick = { reader.zoomBy(.8) }, modifier = Modifier.semantics { contentDescription = "Zoom out" }) { Text("−") }
-                    TextButton(onClick = { reader.zoomBy(0.0) }) { Text("Fit") }
-                    TextButton(onClick = { reader.zoomBy(1.25) }, modifier = Modifier.semantics { contentDescription = "Zoom in" }) { Text("+") }
-                }
-                Slider(value, { preview = it }, Modifier.weight(1f).padding(horizontal = 12.dp)
-                    .semantics { contentDescription = "Reading position" },
-                    onValueChangeFinished = {
-                        preview?.let { reader.seek(it.toDouble()) }
-                        preview = null
-                    })
-                Text(label, style = MaterialTheme.typography.labelMedium)
-            } else {
-                TextButton(onClick = showControls, contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth().heightIn(min = 32.dp)
-                        .semantics { contentDescription = "Reading progress $label. Show reading controls" }) {
-                    LinearProgressIndicator(progress = { value }, modifier = Modifier.weight(1f))
-                    Spacer(Modifier.width(10.dp))
-                    Text(label, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
+/**
+ * WebKit and PDF are Swing components, which paint above the parent Compose canvas.
+ * Keep the controls in the same Swing stack and reserve a constant progress strip.
+ * Revealing the controls must never rewrap a paragraph or scroll the PDF viewport.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+private class ReaderSurface(
+    private val reader: JComponent, private val hasExtraRow: Boolean,
+    header: @Composable () -> Unit, footer: @Composable () -> Unit,
+) : JLayeredPane() {
+    private fun panel(content: @Composable () -> Unit) = ComposePanel(renderSettings = RenderSettings.SwingGraphics()).apply {
+        isOpaque = false
+        isRequestFocusEnabled = false
+        setContent(content)
+    }
+    private val top = panel(header)
+    private val bottom = panel(footer)
+
+    init {
+        add(reader)
+        setLayer(top, PALETTE_LAYER)
+        setLayer(bottom, PALETTE_LAYER)
+        add(top)
+        add(bottom)
+        isOpaque = true
+    }
+
+    fun update(expanded: Boolean, paper: Color) {
+        background = paper
+        top.isVisible = expanded
+        revalidate()
+        repaint()
+    }
+
+    override fun doLayout() {
+        reader.setBounds(0, 0, width, (height - 24).coerceAtLeast(0))
+        val topWidth = minOf(width, 704)
+        top.setBounds((width - topWidth) / 2, 0, topWidth, 56)
+        val bottomWidth = if (top.isVisible) minOf(width, 604) else width
+        val bottomHeight = if (!top.isVisible) 24 else if (hasExtraRow) 114 else 66
+        bottom.setBounds((width - bottomWidth) / 2, height - bottomHeight, bottomWidth, bottomHeight)
     }
 }
 
+@Composable
+private fun RowScope.ChapterControls(reader: ReflowDesktopHost, chapter: Int, chapters: List<PublicationChapter>, showChapters: () -> Unit) {
+    IconButton(onClick = { reader.openChapter(chapter - 1) }, enabled = chapter > 0,
+        modifier = Modifier.semantics { contentDescription = "Previous chapter" }) { Text("«") }
+    TextButton(onClick = showChapters, modifier = Modifier.weight(1f).semantics { contentDescription = "Contents" }) {
+        Text("${chapter + 1}/${chapters.size} · ${chapters[chapter].title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    IconButton(onClick = { reader.openChapter(chapter + 1) }, enabled = chapter < chapters.lastIndex,
+        modifier = Modifier.semantics { contentDescription = "Next chapter" }) { Text("»") }
+}
+
+@Composable
+private fun ZoomControls(reader: DesktopReaderHost) {
+    TextButton(onClick = { reader.zoomBy(.8) }, modifier = Modifier.semantics { contentDescription = "Zoom out" }) { Text("−") }
+    TextButton(onClick = { reader.zoomBy(0.0) }) { Text("Fit") }
+    TextButton(onClick = { reader.zoomBy(1.25) }, modifier = Modifier.semantics { contentDescription = "Zoom in" }) { Text("+") }
+}
+
+// A generated title keeps plain-text offsets, search and AI context relative to the original file.
+internal fun plainTextDocument(title: String, text: String): String {
+    fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    val attribute = escape(title).replace("\"", "&quot;")
+    return """<html><head><meta charset="utf-8"><style>article::before{content:attr(data-title);display:block;margin-bottom:1.55em}</style></head><body><article data-title="$attribute" style="white-space:pre-wrap">${escape(text)}</article></body></html>"""
+}
+
+internal fun DesktopSettings.readerAppearance() = ReadingAppearance(
+    fontSize = get("reader.fontSize", "20").toIntOrNull() ?: 20,
+    family = get("reader.fontFamily", "Serif"), theme = get("reader.theme", "System"),
+    layout = get("reader.layout").let { saved -> ReaderLayout.entries.find { it.name == saved } } ?: ReaderLayout.SCROLL,
+    customBackground = get("reader.customBackground", "#F8F4EB"),
+    customForeground = get("reader.customForeground", "#292621")
+).validated()
+
+internal fun ReadingAppearance.resolveSystem(dark: Boolean): ReadingAppearance =
+    if (theme != "System") validated()
+    else copy(theme = "Custom", customBackground = if (dark) "#000000" else "#FFFFFF",
+        customForeground = if (dark) "#FFFFFF" else "#000000")
+
 internal fun ReadingAppearance.paperColor() = when (theme) {
-    "Dark" -> "#20211e"
-    "Sepia" -> "#f3e8d0"
+    "Dark" -> "#131416"
+    "Sepia" -> "#F4ECDB"
+    "Light" -> "#FBFAF7"
     "Custom" -> customBackground
-    else -> "#fffdf7"
+    else -> "#FFFFFF"
+}
+
+internal fun ReadingAppearance.inkColor() = when (theme) {
+    "Dark" -> "#E0DED6"
+    "Sepia" -> "#403326"
+    "Light" -> "#212121"
+    "Custom" -> customForeground
+    else -> "#000000"
 }
 
 internal data class ReaderActions(

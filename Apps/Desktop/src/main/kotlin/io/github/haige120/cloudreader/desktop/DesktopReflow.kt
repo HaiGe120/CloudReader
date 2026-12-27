@@ -16,6 +16,7 @@ import java.awt.Rectangle
 import javafx.concurrent.Worker
 import javafx.embed.swing.JFXPanel
 import javafx.scene.Scene
+import javafx.scene.paint.Color
 import javafx.scene.web.WebView
 import kotlinx.serialization.json.JsonPrimitive
 import netscape.javascript.JSObject
@@ -56,8 +57,12 @@ internal class ReflowDesktopHost(
     private val position: (Double, String) -> Unit,
     private val toggle: () -> Unit,
     private val actions: ReaderActions = ReaderActions(),
+    initialAppearance: ReadingAppearance = ReadingAppearance(),
 ) : DesktopReaderHost {
-    private val panel = JFXPanel()
+    private val panel = JFXPanel().apply {
+        background = java.awt.Color.decode(initialAppearance.paperColor())
+        isOpaque = true
+    }
     override val component: JComponent get() = panel
     private var web: WebView? = null
     private val portable = resumeReflowPosition(book.progress, publication.chapters.size)
@@ -69,7 +74,7 @@ internal class ReflowDesktopHost(
         book.localLocation?.removePrefix("txt:")?.toIntOrNull() ?: book.textOffset.takeIf { it > 0 }
         else local?.getOrNull(3)?.toIntOrNull()
     private var pendingFragment: String? = null
-    @Volatile private var currentAppearance = ReadingAppearance()
+    @Volatile private var currentAppearance = initialAppearance
     private var loaded = false
     private val closed = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CloudReader excerpts").apply { isDaemon = true } }
@@ -80,16 +85,21 @@ internal class ReflowDesktopHost(
         Platform.setImplicitExit(false)
         Platform.runLater {
             if (closed.get()) return@runLater
-            val view = WebView()
+            val view = WebView().apply {
+                pageFill = Color.web(currentAppearance.paperColor())
+                opacity = 0.0
+            }
             web = view
             view.engine.setCreatePopupHandler { null }
             view.engine.setConfirmHandler { false }
             view.isContextMenuEnabled = false
+            // A double-click selects a word even when automatic translation is disabled.
+            pendingTap = PauseTransition(Duration.millis(300.0)).apply {
+                setOnFinished { if (highlighted().isEmpty()) swing(toggle) }
+            }
+            view.addEventFilter(MouseEvent.MOUSE_PRESSED) { pendingTap?.stop() }
             if (actions.highlight != null) {
-                // A double-click selects a word. Do not resize the page between clicks.
-                pendingTap = PauseTransition(Duration.millis(300.0)).apply { setOnFinished { swing(toggle) } }
                 view.addEventFilter(MouseEvent.MOUSE_PRESSED) { event ->
-                    pendingTap?.stop()
                     selecting = event.button == MouseButton.PRIMARY
                     clearHighlight()
                 }
@@ -142,7 +152,7 @@ internal class ReflowDesktopHost(
                 if (location.isNotEmpty() && location != "about:blank" && !isCurrentChapter(location))
                     view.engine.loadWorker.cancel()
             }
-            panel.scene = Scene(view)
+            panel.scene = Scene(view, view.pageFill)
             load()
         }
     }
@@ -177,6 +187,7 @@ internal class ReflowDesktopHost(
         pendingTap?.stop()
         loaded = false
         lastPage = false
+        web?.opacity = 0.0
         web?.engine?.load(publication.chapters[chapterIndex].file.toURI().toASCIIString())
     }
     private fun restore() {
@@ -209,7 +220,11 @@ internal class ReflowDesktopHost(
         clearHighlight()
         val p = currentAppearance.validated()
         val bg = p.paperColor()
-        val fg = if (p.theme == "Custom") p.customForeground else if (p.theme == "Dark") "#eee9df" else "#292621"
+        val fg = p.inkColor()
+        panel.scene?.fill = Color.web(bg)
+        web?.pageFill = Color.web(bg)
+        // JavaFX paints the WebKit scrollbar separately from the document.
+        web?.style = "-fx-base: $bg; -fx-background: $bg; -fx-text-base-color: $fg;"
         val font = when (p.family) { "Mono" -> "monospace"; "Sans" -> "sans-serif"; else -> "serif" }
         web?.engine?.executeScript("reader.configure(${p.fontSize},'$font','$bg','$fg','${p.layout.name}')")
     }
@@ -218,6 +233,7 @@ internal class ReflowDesktopHost(
     override fun appearance(value: ReadingAppearance) {
         if (value != currentAppearance) {
             currentAppearance = value
+            panel.background = java.awt.Color.decode(value.paperColor())
             Platform.runLater { if (loaded) configure() }
         }
     }
@@ -255,6 +271,8 @@ internal class ReflowDesktopHost(
     inner class Bridge {
         fun location(value: Double, page: Int, pages: Int, anchor: Int) {
             if (!loaded || !value.isFinite()) return
+            // The first reported location comes after CSS layout and passage restoration.
+            web?.opacity = 1.0
             sourceAnchor = anchor
             fraction = value.coerceIn(0.0, 1.0)
             val part = chapterIndex

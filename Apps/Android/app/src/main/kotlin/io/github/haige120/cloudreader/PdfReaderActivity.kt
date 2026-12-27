@@ -36,7 +36,7 @@ class PdfReaderActivity : FragmentActivity() {
     private lateinit var contentTaps: ReaderContentTapObserver
     private var visiblePage = 0
     private var totalPages = 0
-    private var appearance = EpubReaderAppearance(layout = "facing")
+    private var appearance = EpubReaderAppearance()
     private var appearanceDialog: android.app.Dialog? = null
     private var appTheme: String? = null
     private var documentView: PdfView? = null
@@ -68,11 +68,11 @@ class PdfReaderActivity : FragmentActivity() {
             appTheme = prefs.get("app.appearance")
             appearance = EpubReaderAppearance.fromSettings(EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
                 prefs.get(key)?.let { key to it }
-            }.toMap() + (EpubReaderAppearance.LAYOUT_KEY to (prefs.get(PDF_LAYOUT_KEY) ?: "facing")))
+            }.toMap() + (EpubReaderAppearance.LAYOUT_KEY to (prefs.get(PDF_LAYOUT_KEY) ?: "scroll")))
             applyAppearance()
             chrome.setAppearanceAction {
                 appearanceDialog?.dismiss()
-                appearanceDialog = showEpubAppearanceDialog(this@PdfReaderActivity, appearance, showTypography = false) { key, value ->
+                appearanceDialog = showEpubAppearanceDialog(this@PdfReaderActivity, appearance, systemDark(), showTypography = false) { key, value ->
                     appearance = appearance.updated(key, value)
                     applyAppearance()
                     lifecycleScope.launch {
@@ -112,13 +112,16 @@ class PdfReaderActivity : FragmentActivity() {
         super.onDestroy()
     }
 
+    private fun systemDark() = when (appTheme) {
+        "dark" -> true
+        "light" -> false
+        else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
     @OptIn(ExperimentalPdfApi::class)
     private fun applyAppearance() {
-        val palette = appearance.palette(when (appTheme) {
-            "dark" -> true
-            "light" -> false
-            else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
-        })
+        val palette = appearance.palette(systemDark())
         chrome.setReadingColors(palette.background, palette.foreground, palette.muted)
         documentView?.let { viewer ->
             viewer.setBackgroundColor(palette.background)

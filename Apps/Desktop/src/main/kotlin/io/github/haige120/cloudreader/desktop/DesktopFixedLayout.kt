@@ -197,8 +197,6 @@ internal open class FixedDesktopHost(
             rasters.clear()
             requested.clear()
             canvas.clearSelection()
-            canvas.background = Color.decode(appearance.paperColor())
-            scroll.viewport.background = canvas.background
             canvas.preferredSize = Dimension(columnWidth * columns, if (scrolling) rowHeight * count else rowHeight)
             scroll.viewport.viewSize = canvas.preferredSize
             resetViewport()
@@ -269,6 +267,8 @@ internal open class FixedDesktopHost(
     override fun appearance(value: ReadingAppearance) {
         if (appearance != value) {
             appearance = value.validated()
+            canvas.background = Color.decode(appearance.paperColor())
+            scroll.viewport.background = canvas.background
             arrange()
         }
     }

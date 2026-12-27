@@ -2,6 +2,10 @@ package io.github.haige120.cloudreader
 
 import android.app.Activity
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -11,33 +15,44 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.PathParser
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnAttach
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import io.github.haige120.cloudreader.domain.BookRecord
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-/** A small native shell shared by the PDF and Readium hosts. Hiding it releases its layout space. */
+/** Controls float over the native viewport. Toggling them must not repaginate a book. */
 internal class NativeReaderChrome(
     private val activity: Activity,
     containerId: Int,
     private val showRestoreControl: Boolean = true,
 ) {
     private var foregroundColor = INK
+    private var paperColor = PAPER
+    private var openingJob: Job? = null
     private var controlsAccessibilityAction: Int? = null
     val root = FrameLayout(activity).apply { setBackgroundColor(PAPER) }
     val content = FrameLayout(activity).apply { id = containerId }
-    private val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+    private val back = action("", "Back to library", LEFT).apply { setOnClickListener { activity.finish() } }
+    private val collapse = action("", "Hide reading controls", DOWN).apply { setOnClickListener { setControlsVisible(false) } }
+    private val headerShade = View(activity)
     private val toolbar = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -45,7 +60,7 @@ internal class NativeReaderChrome(
         setBackgroundColor(PAPER)
     }
     private val title = TextView(activity).apply {
-        textSize = 16f
+        textSize = 17f
         typeface = Typeface.create("serif", Typeface.BOLD)
         setTextColor(INK)
         setSingleLine()
@@ -59,8 +74,8 @@ internal class NativeReaderChrome(
         setSingleLine()
         setPadding(0, 0, dp(4), 0)
     }
-    private val selectionAction = action("AI", "Ask AI about this book").apply { visibility = View.GONE }
-    private val favoriteAction = action("♡", "Add to favorites").apply {
+    private val selectionAction = action("", "Ask AI about this book", SPARKLES).apply { visibility = View.GONE }
+    private val favoriteAction = action("", "Add to favorites", BOOKMARK).apply {
         textSize = 22f
         visibility = View.GONE
     }
@@ -69,9 +84,19 @@ internal class NativeReaderChrome(
         gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
     }
-    private val contents = action("☰", "Table of contents").apply { visibility = View.GONE }
-    private val previous = action("‹", "Previous page").apply { textSize = 28f }
-    private val next = action("›", "Next page").apply { textSize = 28f }
+    private val chapterRow = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
+    private val contents = action("Contents", "Table of contents").apply {
+        textSize = 14f
+        setSingleLine()
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val previousChapter = action("", "Previous chapter", LEFT).apply { visibility = View.GONE }
+    private val nextChapter = action("", "Next chapter", RIGHT).apply { visibility = View.GONE }
+    private val previous = action("", "Previous page", LEFT)
+    private val next = action("", "Next page", RIGHT)
     private var seeking = false
     private var seekAction: ((Double) -> Unit)? = null
     private val seek = SeekBar(activity).apply {
@@ -81,9 +106,11 @@ internal class NativeReaderChrome(
             override fun onStartTrackingTouch(bar: SeekBar) { seeking = true }
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                 if (fromUser && !seeking) seekAction?.invoke(value.toDouble() / bar.max)
+                if (fromUser && seeking) this@NativeReaderChrome.progress.text = percent(value.toDouble() / bar.max)
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
                 seeking = false
+                this@NativeReaderChrome.progress.text = locationLabel
                 seekAction?.invoke(bar.progress.toDouble() / bar.max)
             }
         })
@@ -93,17 +120,54 @@ internal class NativeReaderChrome(
         textSize = 18f
         visibility = View.GONE
     }
-    private val restore = action("Show controls", "Show reading controls").apply {
-        textSize = 12f
-        minimumWidth = dp(112)
-        setPadding(dp(12), 0, dp(12), 0)
-        background = GradientDrawable().apply {
-            setColor(PAPER)
-            cornerRadius = dp(24).toFloat()
-            setStroke(dp(1), 0xFFD9D3C7.toInt())
+    private var locationLabel = ""
+    private var fraction = 0.0
+    private var accent = 0xFF2E6352.toInt()
+    private val compactLabel = TextView(activity).apply {
+        text = percent(0.0)
+        textSize = 11f
+        setSingleLine()
+        fontFeatureSettings = "tnum"
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val track = object : View(activity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            val radius = height / 2f
+            paint.color = ColorUtils.setAlphaComponent(foregroundColor, 42)
+            canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, paint)
+            paint.color = accent
+            canvas.drawRoundRect(0f, 0f, width * fraction.toFloat(), height.toFloat(), radius, radius, paint)
         }
-        elevation = dp(3).toFloat()
+    }
+    private val restore = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        isFocusable = true
+        contentDescription = "Show reading controls"
         setOnClickListener { setControlsVisible(true) }
+        addView(track, LinearLayout.LayoutParams(0, dp(3), 1f))
+        addView(compactLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+    }
+
+    private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
+
+    /** Cap the floating elements at their reading width on tablets and in split screen. */
+    private fun place(view: View, maxWidth: Int, inset: Int, gravity: Int, height: Int = WRAP_CONTENT) {
+        val frame = object : FrameLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = minOf(dp(maxWidth), MeasureSpec.getSize(widthMeasureSpec))
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+            }
+        }
+        frame.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, height))
+        frame.clipChildren = false
+        root.addView(frame, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, gravity or Gravity.CENTER_HORIZONTAL).apply {
+            leftMargin = dp(inset)
+            rightMargin = dp(inset)
+            if (view !== restore) {
+                if (gravity == Gravity.TOP) topMargin = dp(4) else bottomMargin = dp(4)
+            }
+        })
     }
 
     var controlsVisible: Boolean = true
@@ -117,41 +181,58 @@ internal class NativeReaderChrome(
         controller.isAppearanceLightStatusBars = true
         controller.isAppearanceLightNavigationBars = true
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        fun applySafeArea(view: View, insets: WindowInsetsCompat) {
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            applySafeArea(view, insets)
             insets
         }
-        toolbar.addView(action("‹", "Back to library").apply {
-            textSize = 32f
-            setOnClickListener { activity.finish() }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        toolbar.addView(title, LinearLayout.LayoutParams(0, dp(48), 1f))
+        // A reader installed into an existing window may miss the initial insets dispatch.
+        // Seed it before first layout so system bars cannot intercept toolbar taps.
+        root.doOnAttach { view ->
+            ViewCompat.getRootWindowInsets(view)?.let { applySafeArea(view, it) }
+            ViewCompat.requestApplyInsets(view)
+        }
+        fun button() = LinearLayout.LayoutParams(dp(44), dp(44))
+        root.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply {
+            if (showRestoreControl) bottomMargin = dp(24)
+        })
+        if (showRestoreControl) place(restore, 360, 22, Gravity.BOTTOM, dp(24))
+
+        root.addView(headerShade, FrameLayout.LayoutParams(MATCH_PARENT, dp(52), Gravity.TOP))
+        toolbar.addView(back, button())
+        toolbar.addView(title, LinearLayout.LayoutParams(0, dp(44), 1f))
         title.gravity = Gravity.CENTER_VERTICAL
-        toolbar.addView(selectionAction, LinearLayout.LayoutParams(dp(48), dp(48)))
-        toolbar.addView(favoriteAction, LinearLayout.LayoutParams(dp(48), dp(48)))
-        toolbar.addView(appearanceAction, LinearLayout.LayoutParams(dp(48), dp(48)))
-        toolbar.addView(action("⌄", "Hide reading controls").apply {
-            textSize = 24f
-            setOnClickListener { setControlsVisible(false) }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        column.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)))
-        column.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        navigation.addView(contents, LinearLayout.LayoutParams(dp(48), dp(48)))
-        navigation.addView(previous, LinearLayout.LayoutParams(dp(48), dp(48)))
-        navigation.addView(seek, LinearLayout.LayoutParams(0, dp(48), 1f))
+        toolbar.addView(selectionAction, button())
+        toolbar.addView(favoriteAction, button())
+        toolbar.addView(appearanceAction, button())
+        toolbar.addView(collapse, button())
+        toolbar.isClickable = true
+        place(toolbar, 680, 12, Gravity.TOP)
+
+        navigation.orientation = LinearLayout.VERTICAL
+        navigation.isClickable = true
+        navigation.setPadding(dp(8), dp(4), dp(8), dp(4))
+        chapterRow.addView(previousChapter, button())
+        chapterRow.addView(contents, LinearLayout.LayoutParams(0, dp(44), 1f))
+        chapterRow.addView(nextChapter, button())
+        navigation.addView(chapterRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val locationRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        locationRow.addView(previous, button())
         progress.maxWidth = dp(92)
         progress.ellipsize = TextUtils.TruncateAt.END
-        navigation.addView(progress)
-        navigation.addView(next, LinearLayout.LayoutParams(dp(48), dp(48)))
-        navigation.addView(translateAction, LinearLayout.LayoutParams(dp(48), dp(48)))
-        column.addView(navigation, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-        root.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        if (showRestoreControl) {
-            column.addView(restore, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            })
-        }
+        progress.fontFeatureSettings = "tnum"
+        locationRow.addView(progress)
+        locationRow.addView(seek, LinearLayout.LayoutParams(0, dp(44), 1f))
+        locationRow.addView(next, button())
+        locationRow.addView(translateAction, button())
+        navigation.addView(locationRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        place(navigation, 580, 12, Gravity.BOTTOM)
+        val dark = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val palette = EpubReaderAppearance().palette(dark)
+        setReadingColors(palette.background, palette.foreground, palette.muted)
         root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         setControlsVisible(true)
     }
@@ -162,9 +243,10 @@ internal class NativeReaderChrome(
     }
 
     fun setProgress(value: String, description: String = value) {
-        restore.text = value
+        locationLabel = value
+        if (seekAction == null) value.removeSuffix("%").toDoubleOrNull()?.let { showFraction(it / 100) }
         restore.contentDescription = "$description. Show reading controls"
-        progress.text = value
+        if (!seeking) progress.text = value
         progress.contentDescription = description
         seek.stateDescription = description
         updateNavigationVisibility()
@@ -177,7 +259,7 @@ internal class NativeReaderChrome(
         favoriteAction.setOnClickListener { app.applicationScope.launch { app.library.bookmark(book) } }
         favoriteObserver = owner.lifecycleScope.launch {
             app.readerFavorite(book).collect { selected ->
-                favoriteAction.text = if (selected) "♥" else "♡"
+                favoriteAction.isSelected = selected
                 favoriteAction.contentDescription = if (selected) "Remove from favorites" else "Add to favorites"
                 favoriteAction.tooltipText = favoriteAction.contentDescription
             }
@@ -185,14 +267,35 @@ internal class NativeReaderChrome(
     }
 
     fun setContentsAction(onClick: () -> Unit) {
-        contents.visibility = View.VISIBLE
+        chapterRow.visibility = View.VISIBLE
         contents.setOnClickListener { onClick() }
         updateNavigationVisibility()
     }
 
+    fun setChapter(title: String, index: Int, count: Int, onChapter: (Int) -> Unit) {
+        if (index !in 0 until count) return
+        contents.text = if (count > 1) "$title  ·  ${index + 1} of $count" else title
+        contents.stateDescription = contents.text
+        previousChapter.visibility = if (count > 1) View.VISIBLE else View.GONE
+        nextChapter.visibility = previousChapter.visibility
+        previousChapter.isEnabled = index > 0
+        nextChapter.isEnabled = index + 1 < count
+        previousChapter.alpha = if (previousChapter.isEnabled) 1f else 0.35f
+        nextChapter.alpha = if (nextChapter.isEnabled) 1f else 0.35f
+        previousChapter.setOnClickListener { onChapter(index - 1) }
+        nextChapter.setOnClickListener { onChapter(index + 1) }
+    }
+
+    private fun showFraction(value: Double) {
+        fraction = value.takeIf(Double::isFinite)?.coerceIn(0.0, 1.0) ?: 0.0
+        compactLabel.text = percent(fraction)
+        track.invalidate()
+    }
+
     fun setNavigation(progress: Double, canPrevious: Boolean, canNext: Boolean, onTurn: (Int) -> Unit, onSeek: (Double) -> Unit) {
         seekAction = onSeek
-        if (!seeking) seek.progress = (progress.coerceIn(0.0, 1.0) * seek.max).toInt()
+        showFraction(progress)
+        if (!seeking) seek.progress = (fraction * seek.max).roundToInt()
         previous.isEnabled = canPrevious
         next.isEnabled = canNext
         previous.alpha = if (canPrevious) 1f else 0.35f
@@ -208,7 +311,7 @@ internal class NativeReaderChrome(
         next.visibility = previous.visibility
         seek.visibility = if (enabled) View.VISIBLE else View.INVISIBLE
         navigation.visibility = if (controlsVisible && (enabled || progress.text.isNotEmpty() ||
-                contents.visibility == View.VISIBLE || translateAction.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
+                chapterRow.visibility == View.VISIBLE || translateAction.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
     }
 
     fun setSelectionAction(available: Boolean, onClick: () -> Unit) {
@@ -227,38 +330,48 @@ internal class NativeReaderChrome(
         appearanceAction.setOnClickListener { onClick() }
     }
 
+    @Suppress("DEPRECATION") // Pre-Android 15 windows need the activity theme's opaque bars cleared.
     fun setReadingColors(background: Int, foreground: Int, muted: Int) {
-        foregroundColor = foreground
+        val light = ColorUtils.calculateLuminance(background) > 0.179
+        val ink = if (ColorUtils.calculateContrast(foreground, background) >= 3.0) foreground
+            else if (light) Color.BLACK else Color.WHITE
+        foregroundColor = ink
+        paperColor = background
+        accent = if (light) 0xFF2E6352.toInt() else 0xFF9ED6BF.toInt()
         root.setBackgroundColor(background)
         content.setBackgroundColor(background)
-        toolbar.setBackgroundColor(background)
-        for (index in 0 until toolbar.childCount) {
-            (toolbar.getChildAt(index) as? TextView)?.setTextColor(foreground)
+        headerShade.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(background, ColorUtils.setAlphaComponent(background, 235), ColorUtils.setAlphaComponent(background, 0)))
+        listOf(toolbar, navigation).forEach { panel ->
+            panel.background = GradientDrawable().apply {
+                setColor(ColorUtils.setAlphaComponent(background, 247))
+                setStroke(1, ColorUtils.setAlphaComponent(ink, 30))
+                cornerRadius = dp(26).toFloat()
+            }
+            panel.elevation = dp(4).toFloat()
         }
-        for (index in 0 until navigation.childCount) {
-            (navigation.getChildAt(index) as? TextView)?.setTextColor(foreground)
-        }
-        seek.progressTintList = ColorStateList.valueOf(foreground)
-        seek.thumbTintList = ColorStateList.valueOf(foreground)
-        seek.progressBackgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(muted, 80))
-        progress.setTextColor(muted)
-        restore.setTextColor(foreground)
-        (restore.background as? GradientDrawable)?.apply {
-            setColor(background)
-            setStroke(dp(1), ColorUtils.setAlphaComponent(muted, 100))
-        }
+        listOf(title, back, collapse, selectionAction, favoriteAction, appearanceAction, contents,
+            previous, next, previousChapter, nextChapter, translateAction, compactLabel).forEach { it.setTextColor(ink) }
+        seek.progressTintList = ColorStateList.valueOf(accent)
+        seek.thumbTintList = ColorStateList.valueOf(accent)
+        seek.progressBackgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 48))
+        progress.setTextColor(if (ink == foreground) muted else ink)
+        track.invalidate()
         for (index in 0 until content.childCount) {
-            (content.getChildAt(index) as? TextView)?.setTextColor(foreground)
+            (content.getChildAt(index) as? TextView)?.setTextColor(ink)
         }
+        activity.window.statusBarColor = Color.TRANSPARENT
+        activity.window.navigationBarColor = Color.TRANSPARENT
+        activity.window.isNavigationBarContrastEnforced = false
         val controller = WindowCompat.getInsetsController(activity.window, root)
-        val lightBackground = ColorUtils.calculateLuminance(background) > 0.179
-        controller.isAppearanceLightStatusBars = lightBackground
-        controller.isAppearanceLightNavigationBars = lightBackground
+        controller.isAppearanceLightStatusBars = light
+        controller.isAppearanceLightNavigationBars = light
     }
 
     fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
         toolbar.visibility = if (visible) View.VISIBLE else View.GONE
+        headerShade.visibility = toolbar.visibility
         updateNavigationVisibility()
         restore.visibility = if (showRestoreControl && !visible) View.VISIBLE else View.GONE
         val controller = WindowCompat.getInsetsController(activity.window, root)
@@ -271,12 +384,56 @@ internal class NativeReaderChrome(
             setControlsVisible(!controlsVisible)
             true
         }
-        ViewCompat.requestApplyInsets(root)
     }
 
     fun toggleControls() = setControlsVisible(!controlsVisible)
 
+    /** First-page feedback is outside the fragment container and never takes touch events. */
+    fun beginOpening() {
+        val owner = activity as? LifecycleOwner ?: return
+        finishOpening()
+        openingJob = owner.lifecycleScope.launch {
+            delay(200) // Fast local opens should show only the book.
+            val indicator = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(ColorUtils.blendARGB(paperColor, foregroundColor, 0.05f))
+                }
+                addView(ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
+                    indeterminateTintList = ColorStateList.valueOf(accent)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(dp(22), dp(22)))
+                addView(TextView(activity).apply {
+                    text = "Opening chapter…"
+                    textSize = 16f
+                    setTextColor(ColorUtils.setAlphaComponent(foregroundColor, 170))
+                    setPadding(0, dp(6), 0, 0)
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                })
+                alpha = 0f
+            }
+            root.addView(indicator, 1, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            try {
+                indicator.animate().alpha(1f).setDuration(120).start()
+                // A missing page callback must not leave a spinner over readable text.
+                delay(12_000)
+            } finally {
+                indicator.animate().cancel()
+                root.removeView(indicator)
+            }
+        }
+    }
+
+    fun finishOpening() {
+        openingJob?.cancel()
+        openingJob = null
+    }
+
     fun showError(message: String) {
+        finishOpening()
         content.addView(TextView(activity).apply {
             text = message
             textSize = 16f
@@ -289,9 +446,28 @@ internal class NativeReaderChrome(
 
     /** Overlay controls and system insets must never count as publication taps. */
     fun containsContentPoint(rawX: Float, rawY: Float): Boolean =
-        content.containsScreenPoint(rawX, rawY) && (!showRestoreControl || !restore.containsScreenPoint(rawX, rawY))
+        content.containsScreenPoint(rawX, rawY) &&
+            !toolbar.containsScreenPoint(rawX, rawY) && !navigation.containsScreenPoint(rawX, rawY)
 
-    private fun action(label: String, description: String) = TextView(activity).apply {
+    private fun action(label: String, description: String, path: String? = null) = object : AppCompatTextView(activity) {
+        private val icon = path?.let { PathParser.createPathFromPathData(it) }
+        private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeWidth = 1.9f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        override fun onDraw(canvas: Canvas) {
+            if (icon == null) return super.onDraw(canvas)
+            canvas.save()
+            val scale = dp(22) / 24f
+            canvas.translate(width / 2f - scale * 12, height / 2f - scale * 12)
+            canvas.scale(scale, scale)
+            pen.color = currentTextColor
+            pen.style = if (isSelected) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+            canvas.drawPath(icon, pen)
+            canvas.restore()
+        }
+    }.apply {
         text = label
         textSize = 16f
         gravity = Gravity.CENTER
@@ -315,9 +491,14 @@ internal class NativeReaderChrome(
     }
 
     companion object {
-        private const val PAPER = 0xFFF7F3E9.toInt()
-        private const val INK = 0xFF292621.toInt()
-        private const val MUTED = 0xFF6C675E.toInt()
+        private const val PAPER = Color.WHITE
+        private const val INK = Color.BLACK
+        private const val MUTED = 0xB3000000.toInt()
+        private const val LEFT = "M15.5 4L7.5 12L15.5 20"
+        private const val RIGHT = "M8.5 4L16.5 12L8.5 20"
+        private const val DOWN = "M5 9L12 16L19 9"
+        private const val BOOKMARK = "M5 21V5Q5 3 7 3H17Q19 3 19 5V21L12 16Z"
+        private const val SPARKLES = "M10 5C9 11 8 12 2 13C8 14 9 15 10 21C11 15 12 14 18 13C12 12 11 11 10 5Z M19 2V8 M16 5H22"
     }
 }
 

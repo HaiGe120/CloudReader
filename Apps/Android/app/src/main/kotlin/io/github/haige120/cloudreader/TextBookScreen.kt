@@ -1,10 +1,20 @@
 package io.github.haige120.cloudreader
 
 import android.content.Context
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.luminance
+import io.github.haige120.cloudreader.ui.CompactReadingProgress
+import io.github.haige120.cloudreader.ui.ReaderHeader
+import io.github.haige120.cloudreader.ui.ReaderNavigation
+import io.github.haige120.cloudreader.ui.cloudReaderColorScheme
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.LineHeightSpan
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.GestureDetector
@@ -15,14 +25,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.view.doOnLayout
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -41,7 +47,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -49,10 +54,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.FilterChip
@@ -84,8 +85,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -150,22 +149,27 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
             }
     }
 
+    // Match the iOS opening page without changing the imported text, excerpts or stored UTF-16 offsets.
+    val titlePrefix = remember(book.title) { book.title.takeIf(String::isNotBlank)?.let { "$it\n\n" }.orEmpty() }
+    val displayText = remember(titlePrefix, contents) { contents?.let { titlePrefix + it } }
+    val displayOffset = if (facingOffset > 0) titlePrefix.length + facingOffset else 0
     TextReaderContent(
         bookId = book.id,
         title = book.title,
-        contents = contents,
+        contents = displayText,
         error = error,
         progress = currentProgress,
         initialProgress = currentProgress,
-        initialOffset = facingOffset,
-        facingOffset = facingOffset,
+        initialOffset = displayOffset,
+        facingOffset = displayOffset,
         isFavorite = favorite,
         onToggleFavorite = { app.applicationScope.launch { app.library.bookmark(book) } },
         onRetry = { loadAttempt++ },
         appearance = TextReaderAppearance(fontSize, fontSetting, themeSetting, customBackground, customForeground, layoutSetting),
         appTheme = remember(app) { app.preferences.observe("app.appearance", "system") }.collectAsState(initial = "system").value,
         onSettingChanged = { key, value -> scope.launch { app.preferences.set(key, value) } },
-        onProgress = { fraction, offset ->
+        onProgress = { fraction, displayPosition ->
+            val offset = (displayPosition - titlePrefix.length).coerceAtLeast(0)
             currentProgress = fraction
             location = "txt:$offset:utf16"
             readerSession.checkpoint(fraction, "txt:$offset:utf16")
@@ -218,49 +222,34 @@ internal fun TextReaderContent(
     }
     var controlsVisible by rememberSaveable(bookId) { mutableStateOf(false) }
     var appearanceVisible by rememberSaveable(bookId) { mutableStateOf(false) }
-    val resolvedTheme = if (appearance.theme == "system") appTheme else appearance.theme
-    val readerTheme = if (resolvedTheme == "system" && isSystemInDarkTheme()) "dark" else resolvedTheme
-    val paper = Color(readerBackground(readerTheme, appearance.customBackground))
-    val ink = Color(readerForeground(readerTheme, appearance.customForeground))
+    val systemDark = when (appTheme) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
+    val palette = EpubReaderAppearance(theme = appearance.theme, customBackground = appearance.customBackground,
+        customForeground = appearance.customForeground).palette(systemDark)
+    val paper = Color(palette.background)
+    val ink = Color(palette.foreground)
     val currentToggle by rememberUpdatedState { controlsVisible = !controlsVisible }
     val currentAsk by rememberUpdatedState(onAsk)
     BackHandler { onClose() }
     ReaderSystemBars(paper)
 
-    Surface(Modifier.fillMaxSize(), color = paper, contentColor = ink) {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).clipToBounds()) {
-            Column(Modifier.fillMaxSize()) {
-                if (controlsVisible || contents == null) {
-                    Row(Modifier.fillMaxWidth().background(paper).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close book") }
-                        Column(Modifier.weight(1f)) {
-                            Text(title, fontFamily = FontFamily.Serif, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${(progress * 100).toInt()}% read", style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.7f))
-                        }
-                        IconButton(onClick = { onAsk("") }) { Icon(Icons.Filled.AutoAwesome, "Ask AI about this book") }
-                        if (onToggleFavorite != null) IconButton(onClick = onToggleFavorite) {
-                            Icon(if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                if (isFavorite) "Remove from favorites" else "Add to favorites")
-                        }
-                        IconButton(onClick = { appearanceVisible = true }, modifier = Modifier.semantics { contentDescription = "Reading appearance" }) {
-                            Text("Aa", fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                        }
-                        IconButton(onClick = { controlsVisible = false }) { Icon(Icons.Filled.Close, "Hide reading controls") }
-                    }
-                }
-                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+    MaterialTheme(colorScheme = cloudReaderColorScheme(paper.luminance() < .179f).copy(surface = paper, onSurface = ink)) {
+        Surface(Modifier.fillMaxSize(), color = paper, contentColor = ink) {
+            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).clipToBounds()) {
+                Box(Modifier.fillMaxSize().clipToBounds()) {
                     when {
                         contents != null && appearance.layout in listOf("single", "facing") -> FacingTextPages(
-                            text = contents, offset = facingOffset, fontSize = appearance.fontSize, font = appearance.font, theme = readerTheme,
-                            customBackground = appearance.customBackground, customForeground = appearance.customForeground,
+                            text = contents, offset = facingOffset, fontSize = appearance.fontSize, font = appearance.font, palette = palette,
                             facing = appearance.layout == "facing", controlsVisible = controlsVisible,
                             onPageChanged = onProgress,
                             onAsk = { currentAsk(it) },
                             onContentTap = { currentToggle() },
                         )
                         contents != null -> SingleScrollText(
-                            text = contents, initialOffset = initialOffset, fontSize = appearance.fontSize, font = appearance.font, theme = readerTheme,
-                            customBackground = appearance.customBackground, customForeground = appearance.customForeground,
+                            text = contents, initialOffset = initialOffset, fontSize = appearance.fontSize, font = appearance.font, palette = palette,
                             initialProgress = initialProgress,
                             controlsVisible = controlsVisible, progress = progress,
                             onScroll = onProgress,
@@ -274,62 +263,63 @@ internal fun TextReaderContent(
                         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Opening book…", color = ink.copy(alpha = 0.7f)) }
                     }
                 }
-                if (!controlsVisible && contents != null) {
-                    TextButton(onClick = { controlsVisible = true }, modifier = Modifier.fillMaxWidth().background(paper)) {
-                        androidx.compose.material3.LinearProgressIndicator(progress = { progress.toFloat().coerceIn(0f, 1f) },
-                            modifier = Modifier.width(120.dp).padding(end = 8.dp), color = ink)
-                        Text("${(progress * 100).toInt()}% read · Show controls", color = ink)
+                if (controlsVisible || error != null) {
+                    ReaderHeader(title, isFavorite, onClose, { onAsk("") }, onToggleFavorite,
+                        { appearanceVisible = true }, { controlsVisible = false })
+                } else if (contents != null) {
+                    Box(Modifier.align(Alignment.BottomCenter)) {
+                        CompactReadingProgress(progress) { controlsVisible = true }
                     }
                 }
             }
         }
-    }
-    if (appearanceVisible) {
-        ModalBottomSheet(onDismissRequest = { appearanceVisible = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Reading appearance", style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { appearanceVisible = false }) { Text("Done") }
-                }
-                Text("Page layout", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = appearance.layout == "scroll", onClick = { onSettingChanged("reader.layout", "scroll") }, label = { Text("Scrolling") })
-                    FilterChip(selected = appearance.layout == "single", onClick = { onSettingChanged("reader.layout", "single") }, label = { Text("One page") })
-                    FilterChip(selected = appearance.layout == "facing", onClick = { onSettingChanged("reader.layout", "facing") }, label = { Text("Facing pages") })
-                }
-                Text("Pages turn horizontally, with two pages on wide screens.", style = MaterialTheme.typography.bodySmall)
-                Text("Page color", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    listOf("system", "light", "sepia", "dark", "custom").forEach { theme ->
-                        FilterChip(selected = appearance.theme == theme, onClick = { onSettingChanged("reader.theme", theme) }, label = { Text(theme.replaceFirstChar(Char::uppercase)) })
+        if (appearanceVisible) {
+            ModalBottomSheet(onDismissRequest = { appearanceVisible = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Reading appearance", style = MaterialTheme.typography.titleLarge)
+                        TextButton(onClick = { appearanceVisible = false }) { Text("Done") }
                     }
-                }
-                if (appearance.theme == "custom") {
-                    Text("Paper", style = MaterialTheme.typography.labelMedium)
+                    Text("Page layout", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = appearance.layout == "scroll", onClick = { onSettingChanged("reader.layout", "scroll") }, label = { Text("Scrolling") })
+                        FilterChip(selected = appearance.layout == "single", onClick = { onSettingChanged("reader.layout", "single") }, label = { Text("One page") })
+                        FilterChip(selected = appearance.layout == "facing", onClick = { onSettingChanged("reader.layout", "facing") }, label = { Text("Facing pages") })
+                    }
+                    Text("Pages turn horizontally, with two pages on wide screens.", style = MaterialTheme.typography.bodySmall)
+                    Text("Page color", style = MaterialTheme.typography.titleSmall)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        listOf("#F8F4EB", "#FFFEF8", "#E6E8D8", "#F2DEC2", "#232322").forEach { value ->
-                            ColorChoice(value, appearance.customBackground == value) { onSettingChanged("reader.customBackground", value) }
+                        listOf("system", "light", "sepia", "dark", "custom").forEach { theme ->
+                            FilterChip(selected = appearance.theme == theme, onClick = { onSettingChanged("reader.theme", theme) }, label = { Text(theme.replaceFirstChar(Char::uppercase)) })
                         }
                     }
-                    Text("Ink", style = MaterialTheme.typography.labelMedium)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        listOf("#292621", "#3C332A", "#1D3A2A", "#F2EFE8", "#FFFFFF").forEach { value ->
-                            ColorChoice(value, appearance.customForeground == value) { onSettingChanged("reader.customForeground", value) }
+                    if (appearance.theme == "custom") {
+                        Text("Paper", style = MaterialTheme.typography.labelMedium)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            listOf("#F8F4EB", "#FFFEF8", "#E6E8D8", "#F2DEC2", "#232322").forEach { value ->
+                                ColorChoice(value, appearance.customBackground == value) { onSettingChanged("reader.customBackground", value) }
+                            }
+                        }
+                        Text("Ink", style = MaterialTheme.typography.labelMedium)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            listOf("#292621", "#3C332A", "#1D3A2A", "#F2EFE8", "#FFFFFF").forEach { value ->
+                                ColorChoice(value, appearance.customForeground == value) { onSettingChanged("reader.customForeground", value) }
+                            }
                         }
                     }
-                }
-                Text("Typography", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("serif" to "Serif", "sans" to "Sans", "mono" to "Mono").forEach { (value, label) ->
-                        FilterChip(selected = appearance.font == value, onClick = { onSettingChanged("reader.font", value) }, label = { Text(label) })
+                    Text("Typography", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("serif" to "Serif", "sans" to "Sans", "mono" to "Mono").forEach { (value, label) ->
+                            FilterChip(selected = appearance.font == value, onClick = { onSettingChanged("reader.font", value) }, label = { Text(label) })
+                        }
                     }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Text size", style = MaterialTheme.typography.bodyMedium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onSettingChanged("reader.fontSize", (appearance.fontSize - 1f).coerceAtLeast(14f).toInt().toString()) }) { Icon(Icons.Filled.Remove, "Smaller text") }
-                        Text("${appearance.fontSize.toInt()} pt")
-                        IconButton(onClick = { onSettingChanged("reader.fontSize", (appearance.fontSize + 1f).coerceAtMost(38f).toInt().toString()) }) { Icon(Icons.Filled.Add, "Larger text") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Text size", style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onSettingChanged("reader.fontSize", (appearance.fontSize - 1f).coerceAtLeast(14f).toInt().toString()) }) { Icon(Icons.Filled.Remove, "Smaller text") }
+                            Text("${appearance.fontSize.toInt()} pt")
+                            IconButton(onClick = { onSettingChanged("reader.fontSize", (appearance.fontSize + 1f).coerceAtMost(38f).toInt().toString()) }) { Icon(Icons.Filled.Add, "Larger text") }
+                        }
                     }
                 }
             }
@@ -358,47 +348,30 @@ internal fun ReaderSystemBars(paper: Color) {
 }
 
 @Composable
-internal fun ReaderProgressSlider(progress: Double, modifier: Modifier = Modifier, onSeek: (Double) -> Unit) {
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val ink = androidx.compose.material3.LocalContentColor.current
-    androidx.compose.material3.Slider(
-        value = dragging ?: progress.toFloat().coerceIn(0f, 1f),
-        onValueChange = { dragging = it },
-        onValueChangeFinished = { dragging?.let { onSeek(it.toDouble()) }; dragging = null },
-        modifier = modifier.semantics { contentDescription = "Reading progress" },
-        colors = androidx.compose.material3.SliderDefaults.colors(
-            thumbColor = ink, activeTrackColor = ink, inactiveTrackColor = ink.copy(alpha = .18f),
-        ),
-    )
-}
-
-@Composable
 private fun TextNavigation(
-    progress: Double, canPrevious: Boolean, canNext: Boolean, onTurn: (Int) -> Unit, onSeek: (Double) -> Unit,
+    progress: Double, canPrevious: Boolean, canNext: Boolean, status: String = "",
+    onTurn: (Int) -> Unit, onSeek: (Double) -> Unit,
 ) {
-    val ink = androidx.compose.material3.LocalContentColor.current
-    val colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = ink, disabledContentColor = ink.copy(alpha = .35f))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { onTurn(-1) }, enabled = canPrevious, colors = colors) { Text("Previous") }
-        ReaderProgressSlider(progress, Modifier.weight(1f), onSeek)
-        TextButton(onClick = { onTurn(1) }, enabled = canNext, colors = colors) { Text("Next") }
-    }
+    ReaderNavigation(progress, status, { onTurn(-1) }, { onTurn(1) }, onSeek,
+        canPrevious = canPrevious, canNext = canNext)
 }
 
 @Composable
 private fun SingleScrollText(
-    text: String, initialOffset: Int, fontSize: Float, font: String, theme: String, customBackground: String,
-    customForeground: String, initialProgress: Double, controlsVisible: Boolean, progress: Double,
+    text: String, initialOffset: Int, fontSize: Float, font: String, palette: EpubReaderPalette,
+    initialProgress: Double, controlsVisible: Boolean, progress: Double,
     onScroll: (Double, Int) -> Unit, onAsk: (String) -> Unit, onContentTap: () -> Unit,
 ) {
     val currentScroll by rememberUpdatedState(onScroll)
     val holder = remember { arrayOfNulls<ScrollView>(1) }
-    Column(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        val margin = (maxWidth * .045f).coerceIn(22.dp, 42.dp)
         AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp).clipToBounds(),
+            modifier = Modifier.padding(bottom = 24.dp).padding(horizontal = margin).widthIn(max = 780.dp).fillMaxSize().clipToBounds(),
             factory = { ctx ->
                 val scroll = ScrollView(ctx).apply {
                     isFillViewport = true
+                    isVerticalScrollBarEnabled = false
                     overScrollMode = ScrollView.OVER_SCROLL_NEVER
                     // AndroidView can draw native descendants outside its Compose allocation.
                     // Clip the scrolling text at the actual viewport, including during flings.
@@ -406,7 +379,7 @@ private fun SingleScrollText(
                     clipToOutline = true
                 }
                 holder[0] = scroll
-                val view = selectableText(ctx, onAsk, onContentTap).apply { setPadding(8.dpInt(ctx), 8.dpInt(ctx), 8.dpInt(ctx), 28.dpInt(ctx)) }
+                val view = selectableText(ctx, onAsk, onContentTap).apply { setPadding(0, 0, 0, 0); includeFontPadding = false }
                 scroll.addView(view)
                 scroll.tag = ReaderViewState(fontSize, font)
                 scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
@@ -425,12 +398,13 @@ private fun SingleScrollText(
                 val state = scroll.tag as ReaderViewState
                 val needsRestore = state.content !== text || state.textSize != fontSize || state.font != font
                 if (needsRestore) state.restoring = true
-                if (state.content !== text) textView.text = text
                 textView.textSize = fontSize
+                if (needsRestore) textView.text = paragraphText(text, textView.textSize)
+                textView.setLineSpacing(textView.textSize * .26f, 1f)
                 textView.typeface = typeface(font)
-                textView.setTextColor(readerForeground(theme, customForeground))
-                textView.setBackgroundColor(readerBackground(theme, customBackground))
-                scroll.setBackgroundColor(readerBackground(theme, customBackground))
+                textView.setTextColor(palette.foreground)
+                textView.setBackgroundColor(palette.background)
+                scroll.setBackgroundColor(palette.background)
                 if (needsRestore) scroll.doOnLayout {
                     val total = (textView.height - scroll.height).coerceAtLeast(0)
                     val layout = textView.layout
@@ -454,18 +428,32 @@ private fun SingleScrollText(
     }
 }
 
+/** Use one span for the whole passage. Preserve every UTF-16 offset used for selection and resume. */
+internal fun paragraphText(text: String, size: Float): CharSequence {
+    if ('\n' !in text) return text
+    val gap = (size * .55f).toInt()
+    val spacing = LineHeightSpan { source, start, end, _, _, metrics ->
+        if (end > start && source[end - 1] == '\n') {
+            metrics.descent += gap
+            metrics.bottom += gap
+        }
+    }
+    return SpannableString(text).apply { setSpan(spacing, 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+}
+
 /** Measure with the native page's font, line spacing, wrapping and scaled pixel size. */
 internal suspend fun measuredTextPages(text: String, width: Int, height: Int, paint: TextPaint, spacing: Float): List<Int> {
     val starts = mutableListOf<Int>()
     // Bound temporary line tables for long books. Partition only at safe UTF-16 boundaries.
+    val styled = paragraphText(text, paint.textSize)
     val chunks = pageStartOffsets(text, 64 * 1024)
     chunks.forEachIndexed { index, start ->
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val end = chunks.getOrElse(index + 1) { text.length }
-        val layout = StaticLayout.Builder.obtain(text, start, end, paint, width.coerceAtLeast(1))
+        val layout = StaticLayout.Builder.obtain(styled, start, end, paint, width.coerceAtLeast(1))
             .setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
-            .setLineSpacing(spacing, 1.15f).setIncludePad(false).build()
+            .setLineSpacing(spacing, 1f).setIncludePad(false).build()
         var line = 0
         while (line < layout.lineCount && layout.getLineStart(line) < end) {
             starts += layout.getLineStart(line)
@@ -479,80 +467,79 @@ internal suspend fun measuredTextPages(text: String, width: Int, height: Int, pa
 
 @Composable
 private fun FacingTextPages(
-    text: String, offset: Int, fontSize: Float, font: String, theme: String, customBackground: String, customForeground: String,
+    text: String, offset: Int, fontSize: Float, font: String, palette: EpubReaderPalette,
     facing: Boolean, controlsVisible: Boolean, onPageChanged: (Double, Int) -> Unit, onAsk: (String) -> Unit, onContentTap: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val reportPageChanged by rememberUpdatedState(onPageChanged)
     val density = LocalDensity.current
-    val context = LocalContext.current
-    Column(Modifier.fillMaxSize()) {
-        // Allocate the navigation row outside the page measurement, so lines never hide beneath it.
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = if (facing && maxWidth >= 700.dp) 2 else 1
-            val width = with(density) { (constraints.maxWidth - 2 * 12.dp.roundToPx() - (columns - 1) * 16.dp.roundToPx()) / columns - 2 * 10.dp.roundToPx() }
-            val height = with(density) { constraints.maxHeight - 2 * 10.dp.roundToPx() - if (controlsVisible) 48.dp.roundToPx() else 0 }
-            val size = with(density) { fontSize.sp.toPx() }
-            val spacing = 7.dpInt(context).toFloat()
-            key(text, width, height, font, size, columns) {
-                val result by produceState<List<Int>?>(null) {
-                    val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        textSize = size
-                        typeface = typeface(font)
-                    }
-                    value = withContext(Dispatchers.Default) { measuredTextPages(text, width, height, paint, spacing) }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        val columns = if (facing && maxWidth >= 700.dp) 2 else 1
+        val margin = (maxWidth * .045f).coerceIn(22.dp, 42.dp)
+        val width = with(density) { (constraints.maxWidth - 2 * margin.roundToPx() - (columns - 1) * 28.dp.roundToPx()) / columns }
+        val height = constraints.maxHeight - with(density) { 24.dp.roundToPx() }
+        val size = with(density) { fontSize.sp.toPx() }
+        val spacing = size * .26f
+        key(text, width, height, font, size, columns) {
+            val result by produceState<List<Int>?>(null) {
+                val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = size
+                    typeface = typeface(font)
                 }
-                val pageStarts = result
-                if (pageStarts == null) {
-                    Text("Preparing pages…", Modifier.align(Alignment.Center))
-                } else {
-                    val count = pageStarts.size
-                    val spreadCount = (count + columns - 1) / columns
-                    val initialSpread = pageStarts.indexOfLast { it <= offset }.coerceAtLeast(0) / columns
-                    val pager = rememberPagerState(initialPage = initialSpread, pageCount = { spreadCount })
-                    LaunchedEffect(pager) {
-                        // Preserve the precise source offset on reflow. Only actual page turns replace it.
-                        var previous = initialSpread
-                        snapshotFlow { pager.settledPage }.collect { spread ->
-                            if (spread != previous) {
-                                previous = spread
-                                val first = spread * columns
-                                reportPageChanged(first.toDouble() / count, pageStarts[first])
+                value = withContext(Dispatchers.Default) { measuredTextPages(text, width, height, paint, spacing) }
+            }
+            val pageStarts = result
+            if (pageStarts == null) {
+                Text("Preparing pages…", Modifier.align(Alignment.Center))
+            } else {
+                val count = pageStarts.size
+                val spreadCount = (count + columns - 1) / columns
+                val initialSpread = pageStarts.indexOfLast { it <= offset }.coerceAtLeast(0) / columns
+                val pager = rememberPagerState(initialPage = initialSpread, pageCount = { spreadCount })
+                LaunchedEffect(pager) {
+                    // Preserve the precise source offset on reflow. Only actual page turns replace it.
+                    var previous = initialSpread
+                    snapshotFlow { pager.settledPage }.collect { spread ->
+                        if (spread != previous) {
+                            previous = spread
+                            val first = spread * columns
+                            reportPageChanged(first.toDouble() / count, pageStarts[first])
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize().padding(bottom = 24.dp).clipToBounds()) { spread ->
+                        Row(Modifier.fillMaxSize().padding(horizontal = margin), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                            repeat(columns) { column ->
+                                val index = spread * columns + column
+                                val start = pageStarts.getOrElse(index) { text.length }
+                                val end = pageStarts.getOrElse(index + 1) { text.length }
+                                val passage = text.substring(start, end)
+                                AndroidView(
+                                    modifier = Modifier.weight(1f).fillMaxSize(),
+                                    factory = { ctx -> selectableText(ctx, onAsk, onContentTap).apply {
+                                        includeFontPadding = false
+                                        breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
+                                        hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+                                    } },
+                                    update = { tv ->
+                                        if (tv.text.toString() != passage) tv.text = paragraphText(passage, size)
+                                        tv.textSize = fontSize
+                                        tv.setLineSpacing(spacing, 1f)
+                                        tv.typeface = typeface(font)
+                                        tv.setTextColor(palette.foreground)
+                                        tv.setBackgroundColor(palette.background)
+                                    },
+                                )
                             }
                         }
                     }
-                    Column(Modifier.fillMaxSize()) {
-                        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { spread ->
-                            Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                repeat(columns) { column ->
-                                    val index = spread * columns + column
-                                    val start = pageStarts.getOrElse(index) { text.length }
-                                    val end = pageStarts.getOrElse(index + 1) { text.length }
-                                    val passage = text.substring(start, end)
-                                    AndroidView(
-                                        modifier = Modifier.weight(1f).fillMaxSize(),
-                                        factory = { ctx -> selectableText(ctx, onAsk, onContentTap).apply {
-                                            includeFontPadding = false
-                                            breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
-                                            hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
-                                        } },
-                                        update = { tv ->
-                                            if (tv.text.toString() != passage) tv.text = passage
-                                            tv.textSize = fontSize
-                                            tv.typeface = typeface(font)
-                                            tv.setTextColor(readerForeground(theme, customForeground))
-                                            tv.setBackgroundColor(readerBackground(theme, customBackground))
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        if (controlsVisible) TextNavigation(
-                            pager.currentPage * columns.toDouble() / count, pager.canScrollBackward, pager.canScrollForward,
-                            onTurn = { direction -> scope.launch { pager.animateScrollToPage((pager.currentPage + direction).coerceIn(0, spreadCount - 1)) } },
-                            onSeek = { fraction -> scope.launch { pager.scrollToPage((fraction * count).toInt().coerceAtMost(count - 1) / columns) } },
-                        )
-                    }
+                    if (controlsVisible) TextNavigation(
+                        pager.currentPage * columns.toDouble() / count, pager.canScrollBackward, pager.canScrollForward,
+                        status = "Page ${pager.currentPage * columns + 1} of $count",
+                        onTurn = { direction -> scope.launch { pager.animateScrollToPage((pager.currentPage + direction).coerceIn(0, spreadCount - 1)) } },
+                        onSeek = { fraction -> scope.launch { pager.scrollToPage((fraction * count).toInt().coerceAtMost(count - 1) / columns) } },
+                    )
                 }
             }
         }
@@ -693,8 +680,7 @@ private fun selectableText(context: android.content.Context, onAsk: (String) -> 
     setTextIsSelectable(true)
     textSize = 20f
     setTextColor(Color(0xFF292621).toArgbCompat())
-    setLineSpacing(7.dpInt(context).toFloat(), 1.15f)
-    setPadding(10.dpInt(context), 10.dpInt(context), 10.dpInt(context), 10.dpInt(context))
+    setPadding(0, 0, 0, 0)
     customSelectionActionModeCallback = object : ActionMode.Callback {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
             selecting = true
@@ -728,18 +714,4 @@ internal fun decodeText(bytes: ByteArray): String = when {
 }
 
 private fun typeface(font: String): Typeface = when (font) { "sans" -> Typeface.SANS_SERIF; "mono" -> Typeface.MONOSPACE; else -> Typeface.SERIF }
-private fun readerBackground(theme: String, custom: String = "#F8F4EB"): Int = when (theme) {
-    "dark" -> 0xFF232322.toInt()
-    "sepia" -> 0xFFECE1CB.toInt()
-    "custom" -> runCatching { android.graphics.Color.parseColor(custom) }.getOrDefault(0xFFF8F4EB.toInt())
-    "light" -> 0xFFFFFDF8.toInt()
-    else -> 0xFFF8F4EB.toInt()
-}
-private fun readerForeground(theme: String, custom: String = "#292621"): Int = when (theme) {
-    "dark" -> 0xFFE5E1D8.toInt()
-    "custom" -> runCatching { android.graphics.Color.parseColor(custom) }.getOrDefault(0xFF292621.toInt())
-    else -> 0xFF292621.toInt()
-}
 private fun Color.toArgbCompat(): Int = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
-private fun Int.dpInt(context: android.content.Context) = (this * context.resources.displayMetrics.density).toInt()
-private fun androidx.compose.ui.unit.Dp.dpInt(context: android.content.Context) = (value * context.resources.displayMetrics.density).toInt()

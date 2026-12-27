@@ -25,6 +25,42 @@ import javax.swing.SwingUtilities
 class DesktopReaderNavigationTest {
     @Rule @JvmField val folder = TemporaryFolder()
 
+    @Test fun newReadersScrollButSavedLayoutsAndCustomColorsSurvive() {
+        val settings = DesktopSettings(folder.root.toPath().resolve("settings.properties"))
+        assertEquals(ReaderLayout.SCROLL, settings.readerAppearance().layout)
+        settings.save(mapOf("reader.layout" to "obsolete"))
+        assertEquals(ReaderLayout.SCROLL, settings.readerAppearance().layout)
+        for (layout in ReaderLayout.entries) {
+            settings.save(mapOf("reader.layout" to layout.name, "reader.theme" to "Custom",
+                "reader.customBackground" to "#D3AE40", "reader.customForeground" to "#410A58"))
+            val value = settings.readerAppearance().resolveSystem(true)
+            assertEquals(layout, value.layout)
+            assertEquals("#D3AE40", value.paperColor())
+            assertEquals("#410A58", value.inkColor())
+        }
+    }
+
+    @Test fun readingPaperAndInkMatchTheChosenAppearance() {
+        fun colors(theme: String, dark: Boolean = false) = ReadingAppearance(theme = theme).resolveSystem(dark).let {
+            it.paperColor() to it.inkColor()
+        }
+        assertEquals("#FFFFFF" to "#000000", colors("System"))
+        assertEquals("#000000" to "#FFFFFF", colors("System", true))
+        assertEquals("#FBFAF7" to "#212121", colors("Light", true))
+        assertEquals("#F4ECDB" to "#403326", colors("Sepia"))
+        assertEquals("#131416" to "#E0DED6", colors("Dark"))
+    }
+
+    @Test fun textTitleIsVisualOnlyAndEscapedIndependentlyFromSourceText() {
+        val title = "Boats \"at sea\" & <img src=bad>"
+        val source = "river <script> & shore\nnext line"
+        val document = org.jsoup.Jsoup.parse(plainTextDocument(title, source))
+        val article = document.select("article").single()
+        assertEquals(title, article.attr("data-title"))
+        assertTrue(article.children().isEmpty())
+        assertEquals(source, document.body().wholeText())
+    }
+
     @Test fun bookLinksRespectThePreparedChapterAndNoteBoundary() {
         val root = folder.newFolder("prepared book")
         val page = root.resolve("p 1.xhtml").apply { writeText("<p>Chapter</p>") }

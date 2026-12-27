@@ -13,7 +13,7 @@ internal data class EpubReaderAppearance(
     val theme: String = "system",
     val font: String = "serif",
     val fontSize: Int = 20,
-    val layout: String = "single",
+    val layout: String = "scroll",
     val customBackground: String = "#F8F4EB",
     val customForeground: String = "#292621",
 ) {
@@ -29,7 +29,7 @@ internal data class EpubReaderAppearance(
             font = settings["reader.font"].takeIf { it in FONTS } ?: "serif",
             fontSize = settings["reader.fontSize"]?.toDoubleOrNull()?.takeIf { it.isFinite() }
                 ?.coerceIn(14.0, 38.0)?.toInt() ?: 20,
-            layout = settings[LAYOUT_KEY].takeIf { it in LAYOUTS } ?: "single",
+            layout = settings[LAYOUT_KEY].takeIf { it in LAYOUTS } ?: "scroll",
             customBackground = settings["reader.customBackground"] ?: "#F8F4EB",
             customForeground = settings["reader.customForeground"] ?: "#292621",
         )
@@ -72,15 +72,15 @@ internal data class EpubReaderAppearance(
     }
 
     internal fun resolvedPalette(systemDark: Boolean): EpubReaderPalette = when {
-        theme == "dark" || (theme == "system" && systemDark) ->
-            EpubReaderPalette("dark", 0xFF232322.toInt(), 0xFFE5E1D8.toInt())
-        theme == "sepia" -> EpubReaderPalette("sepia", 0xFFECE1CB.toInt(), 0xFF292621.toInt())
+        theme == "dark" -> EpubReaderPalette("dark", 0xFF131416.toInt(), 0xFFE0DED6.toInt())
+        theme == "sepia" -> EpubReaderPalette("sepia", 0xFFF4ECDB.toInt(), 0xFF403326.toInt())
         theme == "custom" -> EpubReaderPalette(
             "custom", parseReaderHexColor(customBackground, 0xFFF8F4EB.toInt()),
             parseReaderHexColor(customForeground, 0xFF292621.toInt()),
         )
-        theme == "light" -> EpubReaderPalette("light", 0xFFFFFDF8.toInt(), 0xFF292621.toInt())
-        else -> EpubReaderPalette("light", 0xFFF8F4EB.toInt(), 0xFF292621.toInt())
+        theme == "light" -> EpubReaderPalette("light", 0xFFFBFAF7.toInt(), 0xFF212121.toInt())
+        systemDark -> EpubReaderPalette("dark", 0xFF000000.toInt(), 0xFFFFFFFF.toInt())
+        else -> EpubReaderPalette("light", 0xFFFFFFFF.toInt(), 0xFF000000.toInt())
     }
 
     @OptIn(ExperimentalReadiumApi::class)

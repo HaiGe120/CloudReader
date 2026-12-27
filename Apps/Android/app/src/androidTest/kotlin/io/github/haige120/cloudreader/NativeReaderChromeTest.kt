@@ -27,15 +27,21 @@ class NativeReaderChromeTest {
         ActivityScenario.launch<EpubReaderActivity>(intent).use { scenario ->
             var turns = 0
             var contentsOpened = false
+            var chapter = -1
             var seekTo = -1.0
             scenario.onActivity { activity ->
                 val chrome = NativeReaderChrome(activity, R.id.epub_viewer_container)
                 chrome.setContentsAction { contentsOpened = true }
+                chrome.setChapter("Fjord", 1, 3) { chapter = it }
                 chrome.setProgress("2 / 4", "Page 2 of 4")
                 chrome.setNavigation(0.5, true, true, { turns += it }, { seekTo = it })
                 activity.setContentView(chrome.root)
             }
             onView(withContentDescription("Table of contents")).perform(click())
+            onView(withContentDescription("Previous chapter")).perform(click())
+            scenario.onActivity { assertEquals(0, chapter) }
+            onView(withContentDescription("Next chapter")).perform(click())
+            scenario.onActivity { assertEquals(2, chapter) }
             onView(withContentDescription("Next page")).perform(click())
             onView(withContentDescription("Reading progress")).check { view, missing ->
                 if (missing != null) throw missing
@@ -54,13 +60,14 @@ class NativeReaderChromeTest {
             }
             onView(withContentDescription("Hide reading controls")).perform(click())
             onView(withContentDescription("Table of contents")).check(matches(not(isDisplayed())))
+            onView(withText("50%")).check(matches(isDisplayed()))
             onView(withContentDescription("Page 2 of 4. Show reading controls")).perform(click())
             onView(withContentDescription("Previous page")).perform(click())
             scenario.onActivity { assertEquals(0, turns) }
         }
     }
 
-    @Test fun hiddenToolbarReturnsSpaceAndRestoreRemainsReachable() {
+    @Test fun toolbarFloatsWithoutMovingThePageAndRestoreRemainsReachable() {
         val intent = Intent(ApplicationProvider.getApplicationContext(), EpubReaderActivity::class.java)
         ActivityScenario.launch<EpubReaderActivity>(intent).use { scenario ->
             onView(withText("Book not found.")).check(matches(isDisplayed()))
@@ -68,19 +75,30 @@ class NativeReaderChromeTest {
                 // Explicit PDF defaults: EPUB can use a fully hidden shell independently.
                 activity.setContentView(NativeReaderChrome(activity, R.id.epub_viewer_container).root)
             }
-            var expandedTop = 0
+            onView(withContentDescription("Back to library")).check(matches(isDisplayed()))
+            fun viewport(): android.graphics.Rect {
+                val rectangle = android.graphics.Rect()
+                scenario.onActivity { activity ->
+                    assertTrue(activity.findViewById<View>(R.id.epub_viewer_container).getGlobalVisibleRect(rectangle))
+                }
+                return rectangle
+            }
+            val expanded = viewport()
             scenario.onActivity { activity ->
-                expandedTop = activity.findViewById<android.view.View>(R.id.epub_viewer_container).top
+                val decor = activity.window.decorView
+                val insets = requireNotNull(decor.rootWindowInsets)
+                    .getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                assertTrue("Toolbar must begin below the status bar", expanded.top >= insets.top)
+                assertTrue("Progress strip must clear the navigation bar", expanded.bottom < decor.height - insets.bottom)
             }
             onView(withContentDescription("Hide reading controls")).perform(click())
             onView(withContentDescription("Back to library")).check(matches(not(isDisplayed())))
             onView(withContentDescription("Show reading controls")).check(matches(isDisplayed()))
-            scenario.onActivity { activity ->
-                assertTrue(activity.findViewById<android.view.View>(R.id.epub_viewer_container).top < expandedTop)
-            }
+            assertEquals("Hiding the toolbar must not reflow the page", expanded, viewport())
             onView(withContentDescription("Show reading controls")).perform(click())
             onView(withContentDescription("Back to library")).check(matches(isDisplayed()))
             onView(withContentDescription("Hide reading controls")).check(matches(isDisplayed()))
+            assertEquals("Restoring controls must not reflow the page", expanded, viewport())
         }
     }
 

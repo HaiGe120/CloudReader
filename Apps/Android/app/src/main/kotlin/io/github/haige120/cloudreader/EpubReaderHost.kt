@@ -62,7 +62,10 @@ internal class EpubReaderHost(
             initialLocator = initialLocator,
             initialPreferences = appearance.toReadiumPreferences(systemDark(), wideScreen()),
             paginationListener = object : EpubNavigatorFragment.PaginationListener {
-                override fun onPageLoaded() { normalizeChapter(publication) }
+                override fun onPageLoaded() {
+                    activity.runOnUiThread { chrome.finishOpening() }
+                    normalizeChapter(publication)
+                }
             },
             configuration = EpubNavigatorFragment.Configuration(
                 selectionActionModeCallback = object : android.view.ActionMode.Callback {
@@ -102,7 +105,10 @@ internal class EpubReaderHost(
                         "--RS__colWidth" to "auto",
                     ),
                 ),
-            ),
+            ).apply {
+                // NativeReaderChrome already reserves safe space for system bars and cutouts.
+                shouldApplyInsetsPadding = false
+            },
         )
         activity.supportFragmentManager.fragmentFactory = factory
         activity.supportFragmentManager.commitNow {
@@ -114,9 +120,8 @@ internal class EpubReaderHost(
         reader.addInputListener(object : InputListener {
             override fun onTap(event: TapEvent): Boolean {
                 val surface = reader.publicationView
-                if (!isReaderChromeCenterTap(event.point.x, surface.width) ||
-                    event.point.y <= surface.height * 0.25f || event.point.y >= surface.height * 0.75f
-                ) return false
+                if (this@EpubReaderHost.appearance.layout != "scroll" &&
+                    !isReaderChromeCenterTap(event.point.x, surface.width)) return false
                 chrome.toggleControls()
                 return true
             }
@@ -126,9 +131,11 @@ internal class EpubReaderHost(
         chrome.setAppearanceAction { showAppearance() }
         chrome.setContentsAction { showContents(publication, reader) }
         applyColors()
-        // No floating recovery control covers the publication. Center taps and accessibility
-        // actions restore the shell, while edge taps retain Readium navigation.
+        // The progress strip stays outside the publication. Edge taps navigate paginated books.
         chrome.setControlsVisible(false)
+        val readingOrder = publication.readingOrder
+        val byHref = readingOrder.mapIndexed { index, link -> link.url().removeFragment().toString() to index }.toMap()
+        val titles = publication.tableOfContents.associateBy { it.url().removeFragment().toString() }
         locatorJob = activity.lifecycleScope.launch {
             var lastChapter: String? = null
             reader.currentLocator.collect { locator ->
@@ -137,6 +144,13 @@ internal class EpubReaderHost(
                 val chapter = locator.href.removeFragment().toString()
                 if (chapter != lastChapter) {
                     lastChapter = chapter
+                    byHref[chapter]?.let { index ->
+                        val title = titles[chapter]?.title ?: readingOrder[index].title
+                        chrome.setChapter(title?.takeIf(String::isNotBlank) ?: "Contents", index, readingOrder.size) {
+                            seekJob?.cancel()
+                            reader.go(readingOrder[it], false)
+                        }
+                    }
                     normalizeChapter(publication)
                 }
                 val progress = locator.locations.totalProgression ?: locator.locations.progression ?: 0.0
@@ -205,7 +219,7 @@ internal class EpubReaderHost(
     private fun showAppearance() {
         if (closed || activity.isFinishing || activity.isDestroyed) return
         appearanceDialog?.dismiss()
-        appearanceDialog = showEpubAppearanceDialog(activity, appearance) { key, value ->
+        appearanceDialog = showEpubAppearanceDialog(activity, appearance, systemDark()) { key, value ->
             activity.lifecycleScope.launch {
                 settingsMutex.withLock {
                     if (closed) return@withLock
@@ -247,7 +261,7 @@ internal class EpubReaderHost(
         else -> activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     }
 
-    private fun wideScreen(): Boolean = activity.resources.configuration.screenWidthDp >= 600
+    private fun wideScreen(): Boolean = activity.resources.configuration.screenWidthDp >= 700
 
     companion object {
         private const val NAVIGATOR_TAG = "epub-navigator"

@@ -13,6 +13,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
@@ -57,7 +61,9 @@ class PublicationReaderActivity:FragmentActivity(){
                     fontSize=app.preferences.get("reader.fontSize")?.toDoubleOrNull()?.toInt()?:20,
                     family=app.preferences.get("reader.font")?.replaceFirstChar{it.uppercase()}?:"Serif",
                     theme=app.preferences.get("reader.theme")?.replaceFirstChar{it.uppercase()}?:"System",
-                    layout=runCatching{ReaderLayout.valueOf(app.preferences.get("reader.publication.layout")?:"PAGE")}.getOrDefault(ReaderLayout.PAGE),
+                    layout = app.preferences.get("reader.publication.layout")?.let { saved ->
+                        ReaderLayout.entries.firstOrNull { it.name == saved }
+                    } ?: ReaderLayout.SCROLL,
                     customBackground=app.preferences.get("reader.customBackground")?:"#fffdf7",
                     customForeground=app.preferences.get("reader.customForeground")?:"#292621",
                 ).validated()
@@ -115,99 +121,112 @@ class PublicationReaderActivity:FragmentActivity(){
             else web?.evaluateJavascript("reader.turn($direction)", null)
         }
         val palette = readerPalette(appearance)
-        val paper = androidx.compose.ui.graphics.Color(palette.background)
-        CloudReaderTheme(darkTheme = androidx.core.graphics.ColorUtils.calculateLuminance(palette.background) < 0.179) {
+        val paper = Color(palette.background)
+        val ink = Color(palette.foreground)
+        val dark = paper.luminance() < .179f
+        MaterialTheme(colorScheme = cloudReaderColorScheme(dark).copy(surface = paper, onSurface = ink)) {
             ReaderSystemBars(paper)
-            Surface(color = paper, contentColor = androidx.compose.ui.graphics.Color(palette.foreground)) {
-                Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)){
-                    if (controls) ReaderToolbar(
-                        record.title, status, { finish() }, { turn(-1) }, { turn(1) },
-                        { appearanceOpen = true }, { askAboutBook(record) }, { controls = false },
-                        isFavorite = favorite,
-                        onToggleFavorite = { app.applicationScope.launch { app.library.bookmark(record) } },
-                    )
-                    if (comic) {
-                        ComicReaderContent(
-                            publication.images, appearance, screenWidth, imageIndex, requestedPage,
-                            onRequestHandled = { requestedPage = null },
-                            onPage = { page -> currentComicPage = page; imageIndex = page },
-                            onTap = { controls = !controls }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                        )
-                        LaunchedEffect(imageIndex, pageStep) {
-                            val pages = comicSpread(imageIndex, publication.images.size, appearance, screenWidth)
-                            val label = if (pages.size == 2) "Pages ${pages.first() + 1}–${pages.last() + 1}" else "Page ${pages.first() + 1}"
-                            status = "$label of ${publication.images.size}"
-                            session?.checkpoint(progress, "comic:$imageIndex")
-                        }
-                    }else AndroidView(factory={context->WebView(context).apply{
-                        web=this
-                        loading = true
-                        setBackgroundColor(palette.background)
-                        settings.javaScriptEnabled=true;settings.blockNetworkLoads=true
-                        settings.allowContentAccess=false;settings.allowFileAccess=true
-                        settings.setSupportMultipleWindows(false)
-                        addJavascriptInterface(Bridge(),"nativeReader")
-                        webViewClient=object:WebViewClient(){
-                            private var page = 0L
+            Surface(Modifier.fillMaxSize(), color = paper, contentColor = ink) {
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).clipToBounds()) {
+                    Box(Modifier.fillMaxSize().padding(bottom = 24.dp).clipToBounds()) {
+                        if (comic) {
+                            ComicReaderContent(
+                                publication.images, appearance, screenWidth, imageIndex, requestedPage,
+                                onRequestHandled = { requestedPage = null },
+                                onPage = { page -> currentComicPage = page; imageIndex = page },
+                                onTap = { controls = !controls }, modifier = Modifier.fillMaxSize(),
+                            )
+                            LaunchedEffect(imageIndex, pageStep) {
+                                val pages = comicSpread(imageIndex, publication.images.size, appearance, screenWidth)
+                                val label = if (pages.size == 2) "Pages ${pages.first() + 1}–${pages.last() + 1}" else "Page ${pages.first() + 1}"
+                                status = "$label of ${publication.images.size}"
+                                session?.checkpoint(progress, "comic:$imageIndex")
+                            }
+                        }else AndroidView(factory={context->WebView(context).apply{
+                            web=this
+                            loading = true
+                            setBackgroundColor(palette.background)
+                            settings.javaScriptEnabled=true;settings.blockNetworkLoads=true
+                            settings.allowContentAccess=false;settings.allowFileAccess=true
+                            settings.setSupportMultipleWindows(false)
+                            addJavascriptInterface(Bridge(),"nativeReader")
+                            webViewClient=object:WebViewClient(){
+                                private var page = 0L
 
-                            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                                page++
-                            }
+                                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                    page++
+                                }
 
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                if (request.isForMainFrame) openChapterLink(request.url)
-                                return true
-                            }
-                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                val file = request.url.path?.let(::File)
-                                val safe = request.url.scheme == "file" && file != null && runCatching {
-                                    file.canonicalPath.startsWith(publication.root.canonicalPath + File.separator)
-                                }.getOrDefault(false)
-                                if (!safe) return WebResourceResponse("text/plain", "utf-8", ByteArray(0).inputStream())
-                                if (!request.isForMainFrame || publication.chapters.none { it.file == file }) return null
-                                // Hide text in the document itself before Chromium paints its first tile.
-                                // Hiding the WebView alone leaves stale text behind the selection toolbar.
-                                return runCatching {
-                                    val page = requireNotNull(file).readText().replaceFirst(
-                                        "<head>", """<head><style id="pending-reader">body{visibility:hidden}</style>"""
-                                    )
-                                    WebResourceResponse("text/html", "utf-8", page.byteInputStream())
-                                }.getOrNull()
-                            }
-                            override fun onPageFinished(view: WebView, url: String) {
-                                if (Uri.parse(url).path != publication.chapters[chapter].file.absolutePath) return
-                                val id = page
-                                view.evaluateJavascript(ReflowScript.script) {
-                                    if (web !== view || id != page || Uri.parse(url).path != publication.chapters[chapter].file.absolutePath)
-                                        return@evaluateJavascript
-                                    configure()
-                                    val restore = pendingFragment?.let { "reader.restoreFragment(${org.json.JSONObject.quote(it)})" }
-                                        ?: sourceAnchor?.let { "reader.restoreSource($it)" } ?: "reader.restore($fraction)"
-                                    pendingFragment = null
-                                    loading = false
-                                    view.evaluateJavascript(
-                                        "try { $restore } finally { document.getElementById('pending-reader')?.remove() }",
-                                        null
-                                    )
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                    if (request.isForMainFrame) openChapterLink(request.url)
+                                    return true
+                                }
+                                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                    val file = request.url.path?.let(::File)
+                                    val safe = request.url.scheme == "file" && file != null && runCatching {
+                                        file.canonicalPath.startsWith(publication.root.canonicalPath + File.separator)
+                                    }.getOrDefault(false)
+                                    if (!safe) return WebResourceResponse("text/plain", "utf-8", ByteArray(0).inputStream())
+                                    if (!request.isForMainFrame || publication.chapters.none { it.file == file }) return null
+                                    // Hide text in the document itself before Chromium paints its first tile.
+                                    // Hiding the WebView alone leaves stale text behind the selection toolbar.
+                                    return runCatching {
+                                        val page = requireNotNull(file).readText().replaceFirst(
+                                            "<head>", """<head><style id="pending-reader">body{visibility:hidden}</style>"""
+                                        )
+                                        WebResourceResponse("text/html", "utf-8", page.byteInputStream())
+                                    }.getOrNull()
+                                }
+                                override fun onPageFinished(view: WebView, url: String) {
+                                    if (Uri.parse(url).path != publication.chapters[chapter].file.absolutePath) return
+                                    val id = page
+                                    view.evaluateJavascript(ReflowScript.script) {
+                                        if (web !== view || id != page || Uri.parse(url).path != publication.chapters[chapter].file.absolutePath)
+                                            return@evaluateJavascript
+                                        configure()
+                                        val restore = pendingFragment?.let { "reader.restoreFragment(${org.json.JSONObject.quote(it)})" }
+                                            ?: sourceAnchor?.let { "reader.restoreSource($it)" } ?: "reader.restore($fraction)"
+                                        pendingFragment = null
+                                        loading = false
+                                        view.evaluateJavascript(
+                                            "try { $restore } finally { document.getElementById('pending-reader')?.remove() }",
+                                            null
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        loadUrl(publication.chapters[chapter].file.toURI().toString())
-                    }},modifier=Modifier.weight(1f).fillMaxWidth())
-                    if (!controls) {
-                        TextButton(onClick = { controls = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("$status · Show controls", color = androidx.compose.ui.graphics.Color(palette.foreground))
-                        }
-                    } else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (publication.chapters.size > 1) TextButton(onClick = { contentsOpen = true }) {
-                            Text("Contents", color = androidx.compose.ui.graphics.Color(palette.foreground))
-                        }
-                        ReaderProgressSlider(progress, Modifier.weight(1f)) { value ->
-                            if (comic) requestedPage = resumeComicPage(value, publication.images.size)
-                            else {
-                                val (target, position) = resumeReflowPosition(value, publication.chapters.size)
-                                navigate(target, position)
-                            }
+                            loadUrl(publication.chapters[chapter].file.toURI().toString())
+                        }},modifier=Modifier.fillMaxSize())
+                    }
+                    if (controls) {
+                        ReaderHeader(record.title, favorite, { finish() }, { askAboutBook(record) },
+                            { app.applicationScope.launch { app.library.bookmark(record) } },
+                            { appearanceOpen = true }, { controls = false })
+                    }
+                    Box(Modifier.align(Alignment.BottomCenter)) {
+                        if (!controls) {
+                            CompactReadingProgress(progress) { controls = true }
+                        } else {
+                            ReaderNavigation(
+                                progress, status, { turn(-1) }, { turn(1) },
+                                onSeek = { value ->
+                                    if (comic) requestedPage = resumeComicPage(value, publication.images.size)
+                                    else {
+                                        val (target, position) = resumeReflowPosition(value, publication.chapters.size)
+                                        navigate(target, position)
+                                    }
+                                },
+                                canPrevious = if (comic) imageIndex > 0 else progress > 0,
+                                canNext = if (comic) imageIndex + pageStep < publication.images.size else progress < 1,
+                                extra = if (!comic && publication.chapters.size > 1) {
+                                    {
+                                        TextButton(onClick = { contentsOpen = true }) {
+                                            Text("Contents · ${publication.chapters[chapter].title}", color = ink,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                } else null,
+                            )
                         }
                     }
                 }

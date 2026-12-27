@@ -11,9 +11,10 @@ import org.readium.r2.shared.ExperimentalReadiumApi
 
 @OptIn(ExperimentalReadiumApi::class)
 class EpubReaderAppearanceTest {
-    @Test fun absentSettingsKeepExistingEpubPaginationAndSharedReaderDefaults() {
+    @Test fun defaultScrollingPreservesExplicitEpubPagination() {
         assertEquals(EpubReaderAppearance(), EpubReaderAppearance.fromSettings(emptyMap()))
-        assertEquals("single", EpubReaderAppearance.fromSettings(mapOf("reader.layout" to "scroll")).layout)
+        assertEquals("scroll", EpubReaderAppearance.fromSettings(mapOf("reader.layout" to "single")).layout)
+        assertEquals("single", EpubReaderAppearance.fromSettings(mapOf("reader.epub.layout" to "single")).layout)
     }
 
     @Test fun readsSharedTypographyAndColorsWithEpubSpecificLayout() {
@@ -97,11 +98,15 @@ class EpubReaderAppearanceTest {
         assertEquals("sepia", EpubReaderAppearance(theme = "sepia").palette(systemDark = true).theme)
     }
 
-    @Test fun standardThemesUseExistingTextReaderPalette() {
-        assertEquals(0xFF232322.toInt(), EpubReaderAppearance(theme = "dark").palette().background)
-        assertEquals(0xFFE5E1D8.toInt(), EpubReaderAppearance(theme = "dark").palette().foreground)
-        assertEquals(0xFFECE1CB.toInt(), EpubReaderAppearance(theme = "sepia").palette().background)
-        assertEquals(0xFFFFFDF8.toInt(), EpubReaderAppearance(theme = "light").palette().background)
+    @Test fun systemPaperAndExplicitThemesMatchTheReaderReference() {
+        assertEquals(0xFFFFFFFF.toInt(), EpubReaderAppearance().palette(false).background)
+        assertEquals(0xFF000000.toInt(), EpubReaderAppearance().palette(false).foreground)
+        assertEquals(0xFF000000.toInt(), EpubReaderAppearance().palette(true).background)
+        assertEquals(0xFFFFFFFF.toInt(), EpubReaderAppearance().palette(true).foreground)
+        assertEquals(0xFF131416.toInt(), EpubReaderAppearance(theme = "dark").palette().background)
+        assertEquals(0xFFE0DED6.toInt(), EpubReaderAppearance(theme = "dark").palette().foreground)
+        assertEquals(0xFFF4ECDB.toInt(), EpubReaderAppearance(theme = "sepia").palette().background)
+        assertEquals(0xFFFBFAF7.toInt(), EpubReaderAppearance(theme = "light").palette().background)
     }
 
     @Test fun customColorsAcceptSharedRgbHexAndHaveReadableFallbacks() {
