@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.graphics.Rect
 import android.view.Menu
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -102,6 +103,15 @@ internal object WordTranslation {
     }
 }
 
+// Native selection handles occupy the gap below the word, and the toolbar usually sits above it.
+// If the keyboard temporarily shrinks the window, use the side with more space.
+internal fun translationCardTop(top: Int, bottom: Int, aboveEnd: Int, belowStart: Int, height: Int): Int {
+    val below = bottom - belowStart
+    val above = aboveEnd - top
+    val preferred = if (height <= below || below >= above) belowStart else aboveEnd - height
+    return preferred.coerceIn(top, maxOf(top, bottom - height))
+}
+
 /** One non-focusable card per reader. The underlying selection, handles and toolbar stay live. */
 private class SelectionTranslation(
     private val activity: ComponentActivity,
@@ -110,6 +120,12 @@ private class SelectionTranslation(
     private val prefs = (activity.application as CloudReaderApp).preferences
     private var pending: Job? = null
     private var card: ComposeView? = null
+    // The language picker has its own window. Its keyboard can disappear after the
+    // result is measured, without another layout of the card in the reader window.
+    private val followWindow = ViewTreeObserver.OnPreDrawListener {
+        card?.let(::position)
+        true
+    }
     private var selected: String? = null
     private var bounds: Rect? = null
     private var manual = false
@@ -162,7 +178,7 @@ private class SelectionTranslation(
                     })
                 }
             }
-            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> position(view) }
+            root.viewTreeObserver.addOnPreDrawListener(followWindow)
             root.addView(view, FrameLayout.LayoutParams(
                 minOf(dp(328), (root.width - dp(24)).coerceAtLeast(1)), ViewGroup.LayoutParams.WRAP_CONTENT
             ))
@@ -175,6 +191,7 @@ private class SelectionTranslation(
         // Focus loss can clear a TextView selection in the middle of a ViewGroup dispatch.
         // Removing one of that group's children inline would invalidate the traversal.
         card?.let { old ->
+            root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(followWindow)
             old.visibility = android.view.View.INVISIBLE
             root.post { if (old.parent === root) root.removeView(old) }
         }
@@ -191,9 +208,9 @@ private class SelectionTranslation(
         if (!visible.intersect(origin[0], origin[1], origin[0] + root.width, origin[1] + root.height)) return
         val selection = bounds
         val left = (selection?.centerX() ?: visible.centerX()) - view.width / 2
-        val below = selection?.bottom?.plus(dp(40)) ?: (visible.bottom - dp(80) - view.height)
-        val top = if (selection != null && below + view.height > visible.bottom - dp(12))
-            selection.top - dp(82) - view.height else below
+        val top = if (selection == null) visible.bottom - dp(80) - view.height else translationCardTop(
+            visible.top + dp(8), visible.bottom - dp(8), selection.top - dp(82), selection.bottom + dp(40), view.height
+        )
         view.x = (left.coerceIn(visible.left + dp(8), maxOf(visible.left + dp(8), visible.right - dp(8) - view.width)) - origin[0]).toFloat()
         view.y = (top.coerceIn(visible.top + dp(8), maxOf(visible.top + dp(8), visible.bottom - dp(8) - view.height)) - origin[1]).toFloat()
     }

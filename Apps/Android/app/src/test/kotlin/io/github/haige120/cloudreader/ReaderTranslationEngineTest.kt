@@ -9,6 +9,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderTranslationEngineTest {
+    @Test fun tallerDownloadPromptStaysBelowWordWhenSearchKeyboardCloses() {
+        // A temporarily shorter window still has much more space below the selected word.
+        assertEquals(250, translationCardTop(70, 490, 148, 307, 240))
+        assertEquals(307, translationCardTop(70, 780, 148, 307, 240))
+        // A selection near the end of the page must leave room for the toolbar above.
+        assertEquals(342, translationCardTop(70, 780, 582, 741, 240))
+    }
+
     @Test fun prefersExactMatchThenRegionalVariant() {
         val installed = listOf("fr-CA", "fr-FR", "de")
         assertEquals("fr-FR", ReaderTranslationEngine.matchingTarget("fr-fr", installed))
