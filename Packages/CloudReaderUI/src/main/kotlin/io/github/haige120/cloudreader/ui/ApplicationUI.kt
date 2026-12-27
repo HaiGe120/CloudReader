@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -72,18 +74,35 @@ fun cloudReaderColorScheme(darkTheme: Boolean): ColorScheme =
         outline = Color(0xFF70786A),
     )
 
-private val LocalShelfDestination = compositionLocalOf<((AppDestination) -> Unit)?> { null }
+/** Device-local display options. They never change the user's books or synced reading positions. */
+data class LibraryLayout(val showNavigation: Boolean = false, val showContinueReading: Boolean = false) {
+    companion object {
+        const val NAVIGATION = "library.showNavigation"
+        const val CONTINUE_READING = "library.showContinueReading"
+    }
+}
+
+private class ShelfControls(
+    val navigate: (AppDestination) -> Unit,
+    val layout: LibraryLayout,
+    val onLayoutChange: (LibraryLayout) -> Unit,
+)
+
+private val LocalShelfControls = compositionLocalOf<ShelfControls?> { null }
 
 @Composable
 fun CloudReaderShell(destination: AppDestination, onDestination: (AppDestination) -> Unit,
-    snackbar: SnackbarHostState, content: @Composable () -> Unit) {
+    snackbar: SnackbarHostState, layout: LibraryLayout, onLayoutChange: (LibraryLayout) -> Unit,
+    content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
+        // The library has its own permanent menu. Other destinations always keep a way back.
+        val showNavigation = destination != AppDestination.LIBRARY || layout.showNavigation
         val colors = MaterialTheme.colorScheme
         val navigationBackground = if (colors.background.luminance() < .5f) Color(0xff1c1c1e) else Color(0xfffafafa)
         Scaffold(containerColor = if (destination == AppDestination.LIBRARY) navigationBackground else colors.background,
             snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
-                if (!wide) NavigationBar(containerColor = navigationBackground, tonalElevation = 0.dp) {
+                if (showNavigation && !wide) NavigationBar(containerColor = navigationBackground, tonalElevation = 0.dp) {
                     AppDestination.entries.forEach { item -> NavigationBarItem(
                         selected = destination == item, onClick = { onDestination(item) },
                         colors = NavigationBarItemDefaults.colors(selectedTextColor = colors.primary,
@@ -93,7 +112,7 @@ fun CloudReaderShell(destination: AppDestination, onDestination: (AppDestination
                 }
             }) { insets ->
             Row(Modifier.fillMaxSize().padding(insets)) {
-                if (wide) Column(Modifier.width(170.dp).fillMaxHeight().background(navigationBackground).padding(16.dp),
+                if (showNavigation && wide) Column(Modifier.width(170.dp).fillMaxHeight().background(navigationBackground).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (destination == AppDestination.LIBRARY) {
                         Spacer(Modifier.height(32.dp))
@@ -107,7 +126,9 @@ fun CloudReaderShell(destination: AppDestination, onDestination: (AppDestination
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    CompositionLocalProvider(LocalShelfDestination provides onDestination) { content() }
+                    CompositionLocalProvider(LocalShelfControls provides ShelfControls(onDestination, layout, onLayoutChange)) {
+                        content()
+                    }
                 }
             }
         }
@@ -130,7 +151,7 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
     val ink = MaterialTheme.colorScheme.onBackground
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     val muted = ink.copy(alpha = .68f)
-    val navigate = LocalShelfDestination.current
+    val controls = LocalShelfControls.current
     BoxWithConstraints(Modifier.fillMaxSize().background(if (dark) Color.Black else Color(0xfff2f2f7)).drawBehind {
         val radius = minOf(390.dp.toPx(), size.width * .74f).coerceAtLeast(1f)
         drawRect(Brush.radialGradient(
@@ -143,28 +164,37 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
             maxWidth < 370.dp -> 14.dp
             else -> 22.dp
         }
-        val feature = state.continuing ?: state.ordered.firstOrNull()?.takeIf { wide }
+        val showReading = controls?.layout?.showContinueReading ?: true
+        val feature = if (showReading) state.continuing ?: state.ordered.firstOrNull()?.takeIf { wide } else null
+        val readingColumn = wide && feature != null
         val featureWidth = minOf(400.dp, maxWidth * .38f)
-        val tight = maxWidth < 390.dp || LocalDensity.current.fontScale > 1.15f
+        val fontScale = LocalDensity.current.fontScale
+        val tight = maxWidth < 480.dp || fontScale > 1.15f
+        val mini = maxWidth < 380.dp || (maxWidth < 480.dp && fontScale > 1.15f)
+        val aiIconOnly = maxWidth < 416.dp || fontScale > 1.05f
+        // Keep full touch targets when large text leaves too little room for the title.
+        val stacked = maxWidth < 320.dp || (maxWidth < 380.dp && fontScale > 1.05f) ||
+            (maxWidth < 480.dp && fontScale > 1.45f)
         Column(Modifier.widthIn(max = 1450.dp).fillMaxSize().padding(horizontal = inset)) {
             Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("CLOUDREADER", color = muted, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                if (controls != null) LibraryLayoutMenu(controls, state.continuing, onOpen)
+                if (stacked) Spacer(Modifier.weight(1f)) else Column(Modifier.weight(1f)) {
+                    if (!mini) Text("CLOUDREADER", color = muted, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
                         fontSize = if (tight) 9.sp else 11.sp, lineHeight = 15.sp, maxLines = 1)
                     Text("Library", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
-                        fontSize = if (tight) 28.sp else 34.sp, lineHeight = 40.sp,
+                        fontSize = if (mini) 19.sp else if (tight) 28.sp else 34.sp, lineHeight = 40.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!wide) {
+                if (!readingColumn) {
                     ShelfAction("Sync now", onSync, Modifier.semantics { stateDescription = syncStatus }) {
                         Text("↻", fontSize = 23.sp)
                     }
                 }
-                if (navigate != null) {
-                    ShelfAction("Ask AI", { navigate(AppDestination.ASSISTANT) }) {
-                        Text(if (tight) "✦" else "✦  Ask AI", fontSize = if (tight) 19.sp else 14.sp,
+                if (controls != null) {
+                    ShelfAction("Ask AI", { controls.navigate(AppDestination.ASSISTANT) }) {
+                        Text(if (aiIconOnly) "✦" else "✦  Ask AI", fontSize = if (aiIconOnly) 19.sp else 14.sp,
                             fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -173,8 +203,10 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                         fontWeight = FontWeight.SemiBold)
                 }
             }
+            if (stacked) Text("Library", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
+                fontSize = 24.sp, modifier = Modifier.padding(bottom = 12.dp))
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                if (wide) {
+                if (readingColumn) {
                     Column(Modifier.width(featureWidth).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         feature?.let { FeaturedBook(it, cover, onOpen, ::rename, wide = true) }
@@ -191,7 +223,7 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                     verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            if (!wide) {
+                            if (!readingColumn) {
                                 if (syncStatus != "Your shelf is ready offline") {
                                     Text(syncStatus, color = muted, style = MaterialTheme.typography.labelMedium)
                                 }
@@ -309,6 +341,56 @@ private fun FeaturedBook(book: BookRecord, cover: @Composable (BookRecord) -> Im
             }
         }
     }
+}
+
+/** Kept outside the scrolling grid so the restore controls are always reachable. */
+@Composable
+private fun LibraryLayoutMenu(controls: ShelfControls, currentBook: BookRecord?, onOpen: (BookRecord) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val layout = controls.layout
+    val ink = MaterialTheme.colorScheme.onBackground
+    fun update(next: LibraryLayout) {
+        expanded = false
+        controls.onLayoutChange(next)
+    }
+    Box {
+        ShelfAction("Library layout", { expanded = true }) {
+            Canvas(Modifier.size(22.dp)) {
+                val stroke = 1.65.dp.toPx()
+                val r = 3.dp.toPx()
+                drawRoundRect(ink, topLeft = Offset(stroke, r), size = Size(size.width - 2 * stroke, size.height - 2 * r),
+                    cornerRadius = CornerRadius(r), style = Stroke(stroke))
+                val x = size.width * .38f
+                drawLine(ink, Offset(x, r), Offset(x, size.height - r), stroke)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 232.dp, max = 310.dp)) {
+            LayoutChoice("Navigation bar", layout.showNavigation) {
+                update(layout.copy(showNavigation = !layout.showNavigation))
+            }
+            LayoutChoice("Continue Reading", layout.showContinueReading) {
+                update(layout.copy(showContinueReading = !layout.showContinueReading))
+            }
+            val resume = currentBook?.takeIf { !layout.showContinueReading }
+            if (resume != null || !layout.showNavigation) HorizontalDivider()
+            if (resume != null) {
+                DropdownMenuItem(text = { Text("Resume ${resume.title}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    onClick = { expanded = false; onOpen(resume) })
+            }
+            if (!layout.showNavigation) {
+                DropdownMenuItem(text = { Text(AppDestination.SETTINGS.label) },
+                    onClick = { expanded = false; controls.navigate(AppDestination.SETTINGS) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayoutChoice(label: String, checked: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, onClick = onClick,
+        trailingIcon = { Checkbox(checked, onCheckedChange = null) },
+        modifier = Modifier.semantics { toggleableState = ToggleableState(checked) })
 }
 
 @Composable

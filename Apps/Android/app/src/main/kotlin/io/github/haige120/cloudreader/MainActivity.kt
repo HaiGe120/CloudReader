@@ -1,5 +1,6 @@
 package io.github.haige120.cloudreader
 
+import io.github.haige120.cloudreader.ui.LibraryLayout
 import android.app.Activity
 import android.content.Intent
 import android.widget.Toast
@@ -218,6 +219,11 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
         }
     }
 
+    val navigation by remember(app) { app.preferences.observe(LibraryLayout.NAVIGATION, "false") }
+        .collectAsStateWithLifecycle(initialValue = "false")
+    val continuing by remember(app) { app.preferences.observe(LibraryLayout.CONTINUE_READING, "false") }
+        .collectAsStateWithLifecycle(initialValue = "false")
+    val layout = LibraryLayout(navigation.toBoolean(), continuing.toBoolean())
     val appearance by app.preferences.observe("app.appearance", "system").collectAsState(initial = "system")
     val dark = when (appearance) {
         "dark" -> true
@@ -243,6 +249,18 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                 } else {
                     io.github.haige120.cloudreader.ui.CloudReaderShell(
                         destination, { destination = it }, snackbarHostState,
+                        layout = layout, onLayoutChange = { next ->
+                            scope.launch {
+                                try {
+                                    if (next.showNavigation != layout.showNavigation)
+                                        app.preferences.setBool(LibraryLayout.NAVIGATION, next.showNavigation)
+                                    if (next.showContinueReading != layout.showContinueReading)
+                                        app.preferences.setBool(LibraryLayout.CONTINUE_READING, next.showContinueReading)
+                                } catch (_: java.io.IOException) {
+                                    snackbarHostState.showSnackbar("Couldn’t save the library layout.")
+                                }
+                            }
+                        },
                     ) {
                                 when (destination) {
                                     MainDestination.LIBRARY -> LibraryScreen(

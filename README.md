@@ -2,7 +2,7 @@
 
 CloudReader is an **open-source, offline-first book library and reader for iOS, macOS, Android, Windows and Linux**. Import DRM-free books while keeping the original files untouched. The library works offline, with no CloudReader account or hosted backend.
 
-[iPhone and iPad on the App Store](https://apps.apple.com/app/id6825674209) · [Android 1.2.6 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.6-unified-preview/CloudReader-1.2.6-android-debug.apk) · [Windows and Linux downloads](#downloads)
+[iPhone and iPad on the App Store](https://apps.apple.com/app/id6825674209) · [Android 1.2.7 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.7-unified-preview/CloudReader-1.2.7-android-debug.apk) · [Windows and Linux downloads](#downloads)
 
 ## Features
 
@@ -23,7 +23,7 @@ The shelf shows embedded cover art for EPUB and FB2 books, the first image of a 
 
 Follow the system appearance or choose Light or Dark. The reader opens with its toolbar tucked away. Tap the compact progress indicator to bring the controls back.
 
-On a supported device with Gemini Nano already installed, Ask AI can answer offline. In Settings, you can explicitly save or restore your AI profile through Android Credential Manager. The saved API key is tied to the provider’s address. [Android release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.6-unified-preview)
+On a supported device with Gemini Nano already installed, Ask AI can answer offline. In Settings, you can explicitly save or restore your AI profile through Android Credential Manager. The saved API key is tied to the provider’s address. [Android release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.7-unified-preview)
 
 The November 26 **iOS source preview** also adds compact progress, appearance controls and optional iCloud Keychain sharing for the AI profile. On supported Apple devices, the on-device model can answer offline and the configured provider takes over when connectivity returns. [iOS source preview](https://github.com/HaiGe120/CloudReader/releases/tag/ios-preview-2026-11-26)
 
@@ -44,13 +44,13 @@ The iOS and macOS apps share their Swift data model and sync implementation. And
 | Platform | Download | Requirements |
 | --- | --- | --- |
 | iPhone and iPad | [App Store](https://apps.apple.com/app/id6825674209) | iOS or iPadOS 26+ |
-| Android | [1.2.6 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.6-unified-preview/CloudReader-1.2.6-android-debug.apk) | Android 12+ |
-| Windows | [1.2.6 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.6-unified-preview/CloudReader-1.2.6-windows.msi) | Windows x64, unsigned installer |
-| Linux | [1.2.6 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.6-unified-preview/CloudReader-1.2.6-linux.deb) | Debian 12 amd64 baseline |
+| Android | [1.2.7 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.7-unified-preview/CloudReader-1.2.7-android-debug.apk) | Android 12+ |
+| Windows | [1.2.7 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.7-unified-preview/CloudReader-1.2.7-windows.msi) | Windows x64, unsigned installer |
+| Linux | [1.2.7 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.7-unified-preview/CloudReader-1.2.7-linux.deb) | Debian 12 amd64 baseline |
 
-**Android upgrades.** The 1.2.6 APK uses the same debug signing certificate as 1.2.1 through 1.2.5. The public 1.2.0 APK used a different key and cannot update in place. If you use 1.2.0, keep your installation and its library data.
+**Android upgrades.** The 1.2.7 APK uses the same debug signing certificate as 1.2.1 through 1.2.6. The public 1.2.0 APK used a different key and cannot update in place. If you use 1.2.0, keep your installation and its library data.
 
-[Unified 1.2.6 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.6-unified-preview) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
+[Unified 1.2.7 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.7-unified-preview) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
 
 The Android, Windows and Linux packages share one version and source revision. The release includes a combined download, individual installers, checksums, notices and desktop runtime sources.
 

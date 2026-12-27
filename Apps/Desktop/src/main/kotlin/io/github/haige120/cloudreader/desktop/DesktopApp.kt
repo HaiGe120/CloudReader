@@ -58,6 +58,10 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
     val scope=rememberCoroutineScope()
     val settings=remember{DesktopSettings(root.resolve("settings.properties"))}
     val secrets=remember{DesktopSecrets(root,settings)}
+    var libraryLayout by remember(settings) { mutableStateOf(LibraryLayout(
+        showNavigation = settings.get(LibraryLayout.NAVIGATION, "true").toBoolean(),
+        showContinueReading = settings.get(LibraryLayout.CONTINUE_READING, "true").toBoolean(),
+    )) }
     var appAppearance by remember { mutableStateOf(settings.get("app.appearance", "System")) }
     val appDark = darkTheme ?: when (appAppearance) {
         "Light" -> false
@@ -179,7 +183,20 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                 onFavorite={ favorite -> task { repository.setFavorite(reader.id, favorite) } },
                 onPosition={fraction,location->task{repository.savePosition(reader.id,fraction,location)}},
                 onAsk={text,surrounding->selected=null;ask(reader,text,surrounding)})
-        }else CloudReaderShell(destination,{destination=it},snackbar){when(destination){
+        }else CloudReaderShell(destination, { destination = it }, snackbar, layout = libraryLayout,
+            onLayoutChange = { next ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            settings.save(mapOf(LibraryLayout.NAVIGATION to next.showNavigation.toString(),
+                                LibraryLayout.CONTINUE_READING to next.showContinueReading.toString()))
+                        }
+                        libraryLayout = next
+                    } catch (_: java.io.IOException) {
+                        snackbar.showSnackbar("Couldn’t save the library layout.")
+                    }
+                }
+            }) { when(destination){
             AppDestination.LIBRARY->LibraryContent(shelf,search,favorites,syncStatus,{search=it},{favorites=!favorites},
                 {imports(picker.pickBooks())},{scope.launch{synchronize(SyncTrigger.MANUAL)}},onOpen={portable->byId[portable.id]?.let(::open)},
                 onAsk={portable->ask(byId[portable.id],null)},

@@ -1,5 +1,10 @@
 # Changelog
 
+## Android, Windows and Linux 1.2.7 preview — 2026-12-27
+
+- Use the panel icon next to Library to show or hide the navigation bar and Continue Reading independently. Android opens with both hidden. Windows and Linux keep both visible by default. Each device remembers its own layout.
+- The grid expands into the free space. Settings and a shortcut to resume the most recent book stay in the menu when their panels are hidden. Ask AI, Sync and Import stay available.
+
 ## Android, Windows and Linux 1.2.6 preview — 2026-12-27
 
 - The library uses the iOS shelf as its reference, with a rounded search field, cover artwork, a book count and a separate area for the current book on wide screens.
