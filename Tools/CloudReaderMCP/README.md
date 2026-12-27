@@ -92,7 +92,7 @@ Append `--read-only` to the argument list to expose only the three read tools. F
 
 ## 3. Connect CloudReader
 
-Choose **Settings → Agent access → Set up MCP** in CloudReader. Enter the address and original device token, then choose **Connect agent**. Keep the app active while issuing commands. Start with control disabled. Request confirmations in your client for both control tools. Enable control only during a trusted session.
+Choose **Settings → Agent access → Set up MCP** in CloudReader. Enter the address and original device token, then choose **Connect agent**. Keep the app active while issuing commands. Start with control disabled. Request confirmations in your client for both control tools. To permit changes, turn on **Allow opening books and changing progress** before connecting. Enable it only during a trusted session.
 
 | Where the reader runs | Connection |
 | --- | --- |
@@ -100,7 +100,7 @@ Choose **Settings → Agent access → Set up MCP** in CloudReader. Enter the ad
 | Android with a trusted USB debugging connection | Run `adb reverse tcp:8765 tcp:8765` for the selected test device, then use the same loopback address in the app. Remove that mapping with `adb reverse --remove tcp:8765` when finished. |
 | Phone, tablet or desktop on a different host | Use a private TLS reverse proxy on the Gateway host with a valid certificate and an address such as `wss://reader.example.com/reader`. Forward only `/reader` to `127.0.0.1:8765`, retaining WebSocket upgrades and the Authorization header. Restrict access to trusted devices and disable request header logging. |
 
-The companion always listens on IPv4 loopback. A phone's loopback address belongs to the phone itself. Remote pairing requires a private tunnel or TLS proxy that you administer. No public relay or remote access is configured automatically. The WebSocket path is for CloudReader only. Register the stdio command in the MCP client.
+The companion always listens on IPv4 loopback. A phone's loopback address belongs to the phone itself. Remote pairing requires a private tunnel or TLS proxy that you administer. No public relay or remote access is configured automatically. The WebSocket path is for CloudReader only. Register the persistent HTTP address for OpenClaw or use the stdio command with a long-lived client.
 
 ## 4. Try it
 
