@@ -177,14 +177,16 @@ class LibraryRepository internal constructor(
     ): Boolean = withContext(Dispatchers.IO) {
         val format = BookFormat.fromExtension(book.format) ?: throw IllegalArgumentException("Unsupported book format")
         val safeID = canonicalUUID(book.id)
-        val current = dao.book(safeID)?.toDomain()
+        val expectedRow = dao.book(safeID)
+        val current = expectedRow?.toDomain()
         if (current != null && current.modifiedAt > book.modifiedAt) return@withContext false
         if (current != null && current.modifiedAt == book.modifiedAt && !allowEqualTimeReplacement) return@withContext false
         if (allowEqualTimeReplacement && (current == null || expectedCurrent == null || current != expectedCurrent || current.modifiedAt != book.modifiedAt)) return@withContext false
-        val expectedRow = if (allowEqualTimeReplacement) dao.book(safeID) else null
         val tombstone = dao.bookDeletion(safeID)
         if (tombstone != null && tombstone.deletedAt >= book.modifiedAt) return@withContext false
 
+        val sameContent = current?.localLocation != null && current.format == book.format &&
+            kotlin.math.abs(current.progress - book.progress) < 1e-9 && fileFor(current)?.matchesContent(bytes) == true
         val name = "sync-$safeID-${UUID.randomUUID()}.${format.extension}"
         val stage = File(booksDir, ".$name.tmp")
         val target = File(booksDir, name)
@@ -192,10 +194,8 @@ class LibraryRepository internal constructor(
         try {
             FileOutputStream(stage).use { output -> output.write(bytes); output.fd.sync() }
             if (!fileOps.rename(stage, target)) throw IOException("Could not commit the downloaded book file.")
-            val updated = book.copy(id = safeID, fileName = name, localLocation = current?.localLocation).toRow()
-            val committed = if (allowEqualTimeReplacement) {
-                dao.installSyncedBookIfUnchanged(updated, requireNotNull(expectedRow), allowEqualTime = true)
-            } else dao.installSyncedBookIfNewer(updated)
+            val updated = book.copy(id = safeID, fileName = name, localLocation = null).toRow()
+            val committed = dao.installSyncedBookIfUnchanged(updated, expectedRow, allowEqualTimeReplacement, sameContent)
             if (!committed) {
                 if (target.exists() && !fileOps.delete(target)) throw IOException("The stale downloaded file could not be cleaned up.")
                 return@withContext false
@@ -222,7 +222,7 @@ class LibraryRepository internal constructor(
         val tombstone = dao.bookDeletion(id)
         if (tombstone != null && tombstone.deletedAt >= book.modifiedAt) return@withContext false
         dao.updateSyncedBookMetadataIfUnchanged(book.copy(
-            id = id, fileName = expectedCurrent.fileName, localLocation = expectedCurrent.localLocation,
+            id = id, fileName = expectedCurrent.fileName, localLocation = null,
         ).toRow(), expectedRow)
     }
 
@@ -245,3 +245,20 @@ internal data class RepositoryFileOps(
     val rename: (File, File) -> Boolean = { source, target -> source.renameTo(target) },
     val delete: (File) -> Boolean = File::delete,
 )
+
+
+// Compare in bounded chunks without allocating a second full copy of a large book.
+private fun File.matchesContent(incoming: ByteArray): Boolean {
+    if (length() != incoming.size.toLong()) return false
+    return inputStream().use { input ->
+        val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
+        var offset = 0
+        while (offset < incoming.size) {
+            val count = input.read(chunk, 0, minOf(chunk.size, incoming.size - offset))
+            if (count <= 0) return@use false
+            for (i in 0 until count) if (chunk[i] != incoming[offset + i]) return@use false
+            offset += count
+        }
+        input.read() == -1
+    }
+}

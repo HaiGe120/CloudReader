@@ -127,7 +127,7 @@ class LibraryMutationDurabilityTest {
         }
     }
 
-    @Test fun staleRemoteMetadataCannotReplaceLatestLocalStateAndNewerRemoteKeepsLocalLocation() = runBlocking {
+    @Test fun staleRemoteCannotReplaceLocalStateAndNewContentDropsTheObsoleteLocation() = runBlocking {
         val fixture = fixture()
         try {
             val current = book().copy(title = "Latest local", progress = 0.73, isBookmarked = true, modifiedAt = 30.0, localLocation = "txt:123")
@@ -144,7 +144,7 @@ class LibraryMutationDurabilityTest {
             assertTrue(newerInstalled)
             val updated = fixture.dao.book(current.id)!!.toDomain()
             assertEquals("New remote", updated.title)
-            assertEquals("txt:123", updated.localLocation)
+            assertNull("The new edition cannot reuse the old offset", updated.localLocation)
             assertEquals(listOf(3.toByte()), fixture.repository().fileFor(updated)!!.readBytes().toList())
             assertFalse("Old bytes are removed only after the replacement row commits", localFile.exists())
         } finally {
@@ -164,7 +164,7 @@ class LibraryMutationDurabilityTest {
             assertEquals("Alpha", updated.title)
             assertEquals(20.0, updated.modifiedAt, 0.0)
             assertEquals(0.2, updated.progress, 0.0)
-            assertEquals("txt:20", updated.localLocation)
+            assertNull("Equal-time replacement also changed the bytes", updated.localLocation)
             assertEquals(listOf(7.toByte(), 8.toByte()), fixture.repository().fileFor(updated)!!.readBytes().toList())
             assertFalse(oldFile.exists())
         } finally { fixture.close() }

@@ -14,6 +14,10 @@ import io.github.haige120.cloudreader.domain.ChatMessage
 import io.github.haige120.cloudreader.domain.ConversationJsonAdapter
 import io.github.haige120.cloudreader.domain.nowFoundationSeconds
 
+// A device anchor describes one position in one edition. Never import a peer's locator.
+private fun BookRow.anchorFor(incoming: BookRow): String? =
+    localLocation?.takeIf { format == incoming.format && kotlin.math.abs(progress - incoming.progress) < 1e-9 }
+
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM books ORDER BY addedAt DESC") fun observeBooks(): Flow<List<BookRow>>
@@ -86,25 +90,17 @@ interface LibraryDao {
         return null
     }
 
+    /** Commit only against the row whose file was compared before staging the download. */
     @Transaction
-    suspend fun installSyncedBookIfNewer(row: BookRow): Boolean {
-        val current = book(row.id)
-        if (current != null && current.modifiedAt >= row.modifiedAt) return false
-        val tombstone = bookDeletion(row.id)
-        if (tombstone != null && tombstone.deletedAt >= row.modifiedAt) return false
-        putBook(row.copy(localLocation = current?.localLocation))
-        clearBookDeletion(row.id)
-        return true
-    }
-
-    @Transaction
-    suspend fun installSyncedBookIfUnchanged(row: BookRow, expectedCurrent: BookRow, allowEqualTime: Boolean): Boolean {
+    suspend fun installSyncedBookIfUnchanged(
+        row: BookRow, expectedCurrent: BookRow?, allowEqualTime: Boolean, sameContent: Boolean,
+    ): Boolean {
         if (book(row.id) != expectedCurrent) return false
-        if (row.modifiedAt < expectedCurrent.modifiedAt) return false
-        if (row.modifiedAt == expectedCurrent.modifiedAt && !allowEqualTime) return false
+        if (expectedCurrent != null && (row.modifiedAt < expectedCurrent.modifiedAt ||
+            row.modifiedAt == expectedCurrent.modifiedAt && !allowEqualTime)) return false
         val tombstone = bookDeletion(row.id)
         if (tombstone != null && tombstone.deletedAt >= row.modifiedAt) return false
-        putBook(row.copy(localLocation = expectedCurrent.localLocation))
+        putBook(row.copy(localLocation = if (sameContent) expectedCurrent?.anchorFor(row) else null))
         clearBookDeletion(row.id)
         return true
     }
@@ -114,7 +110,7 @@ interface LibraryDao {
         if (book(row.id) != expectedCurrent || row.modifiedAt != expectedCurrent.modifiedAt) return false
         val tombstone = bookDeletion(row.id)
         if (tombstone != null && tombstone.deletedAt >= row.modifiedAt) return false
-        putBook(row.copy(fileName = expectedCurrent.fileName, localLocation = expectedCurrent.localLocation))
+        putBook(row.copy(fileName = expectedCurrent.fileName, localLocation = expectedCurrent.anchorFor(row)))
         clearBookDeletion(row.id)
         return true
     }
