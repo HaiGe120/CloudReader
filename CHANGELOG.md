@@ -1,5 +1,14 @@
 # Changelog
 
+## Android, Windows and Linux 1.2.5 preview — 2026-12-27
+
+- Turn on **Translate selected English words** in Reading settings. Highlight one word to see its translation beside the selection. Copy, Ask AI and manual translation remain available.
+- Android now lists supported languages even when the system translation service is disabled or missing. Download a language once for offline use and change the target from the card.
+- Android can recognize the word under a long press on older PDF readers that lack native selection. FB2 pages wait for their reading style before appearing.
+- Windows and Linux use your configured AI provider or local model. Automatic translation is opt-in. Requests exclude book context and web search.
+
+[Download the three-platform preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.5-unified-preview).
+
 ## Android, Windows and Linux 1.2.4 preview — 2026-12-26
 
 - Rename a book without changing its original file or reading position. The shelf stays in import order while Continue Reading follows your latest book.

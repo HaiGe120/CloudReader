@@ -1,6 +1,8 @@
 package io.github.haige120.cloudreader.desktop
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -83,9 +85,8 @@ internal fun DesktopModelPicker(profile: AIProfile, enteredKey: String, settings
 @Composable
 internal fun DesktopWordTranslation(word: String, settings: DesktopSettings, secrets: DesktopSecrets, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val profile = remember { settings.profile().copy(webSearch = false) }
     val valid = word.length in 1..120 && word.matches(Regex("""[\p{L}\p{M}]+(?:[-'’][\p{L}\p{M}]+)*"""))
-    var language by remember { mutableStateOf(settings.get("reader.translationLanguage", java.util.Locale.getDefault().displayLanguage)) }
+    var language by remember { mutableStateOf(translationTarget(settings.get(TRANSLATION_LANGUAGE))) }
     var answer by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -109,13 +110,10 @@ internal fun DesktopWordTranslation(word: String, settings: DesktopSettings, sec
             scope.launch {
                 try {
                     val target = language.trim()
-                    answer = withContext(Dispatchers.IO) {
-                        settings.save(mapOf("reader.translationLanguage" to target))
-                        val message = io.github.haige120.cloudreader.core.model.ChatMessage(
-                            java.util.UUID.randomUUID().toString(), "user", "Translate the word “$word” into $target. Give only the translation.",
-                            io.github.haige120.cloudreader.core.model.nowFoundationSeconds())
-                        desktopAnswer(profile, settings, secrets, listOf(message))
+                    if (target != translationTarget(settings.get(TRANSLATION_LANGUAGE))) withContext(Dispatchers.IO) {
+                        settings.save(mapOf(TRANSLATION_LANGUAGE to target))
                     }
+                    answer = translateDesktopWord(settings, secrets, word, target)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -126,4 +124,52 @@ internal fun DesktopWordTranslation(word: String, settings: DesktopSettings, sec
             }
         }) { Text("Translate") }
     }, dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } })
+}
+
+@Composable
+internal fun DesktopTranslationSettings(values: Map<String, String>, edit: (String, String) -> Unit) {
+    val enabled = values[TRANSLATE_WORDS].toBoolean()
+    val language = values[TRANSLATION_LANGUAGE].orEmpty()
+    var choosing by remember { mutableStateOf(false) }
+    Text("Reading", style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch) { edit(TRANSLATE_WORDS, it.toString()) },
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text("Translate selected English words", Modifier.weight(1f))
+        Switch(enabled, null)
+    }
+    val destination = if (values["ai.localMode"] == "only") {
+        "When enabled, translations use your local model."
+    } else {
+        "When enabled, each selected English word goes to your remote AI provider. Choose Local only under On-device AI to keep words on this computer."
+    }
+    Text("$destination Only the word and target language are shared. Web search stays off. Choose Save settings below to apply changes.",
+        style = MaterialTheme.typography.bodySmall)
+    if (enabled) {
+        fun label(target: String) = target.ifBlank { "Automatic (${translationTarget("")})" }
+        TextButton(onClick = { choosing = true }) { Text("Translate to · " + label(language)) }
+        if (choosing) {
+            var query by remember { mutableStateOf("") }
+            val languages = remember {
+                val names = java.util.Locale.getISOLanguages().map {
+                    java.util.Locale.forLanguageTag(it).getDisplayLanguage(java.util.Locale.ENGLISH)
+                }.filterNot { it == "English" || it == "Chinese" }
+                listOf("") + (names + listOf("Simplified Chinese", "Traditional Chinese", language))
+                    .filter(String::isNotBlank).distinct().sorted()
+            }
+            AlertDialog(onDismissRequest = { choosing = false }, title = { Text("Translate to") }, text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(query, { query = it }, label = { Text("Search languages") }, singleLine = true)
+                    val choices = languages.filter { label(it).contains(query.trim(), ignoreCase = true) }
+                    if (choices.isEmpty()) Text("No matching languages")
+                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        items(choices, key = { it }) { target ->
+                            TextButton(onClick = { edit(TRANSLATION_LANGUAGE, target); choosing = false }) {
+                                Text(if (target == language) "✓ " + label(target) else label(target))
+                            }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { choosing = false }) { Text("Close") } })
+        }
+    }
 }

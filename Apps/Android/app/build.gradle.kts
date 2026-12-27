@@ -73,6 +73,8 @@ dependencies {
     implementation("androidx.credentials:credentials:1.5.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.github.mwiede:jsch:2.27.3")
     implementation("org.bouncycastle:bcprov-jdk18on:1.83")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")

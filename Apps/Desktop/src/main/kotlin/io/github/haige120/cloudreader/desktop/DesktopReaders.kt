@@ -86,9 +86,16 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     }
     val latestAsk by rememberUpdatedState(onAsk)
     val latestPosition by rememberUpdatedState(onPosition)
-    val actions = remember {
+    val overlay = remember(attempt) {
+        if (book.format == BookFormat.CBZ || !settings.get(TRANSLATE_WORDS).toBoolean()) null
+        else DesktopTranslationLayer(settings) { word, language -> translateDesktopWord(settings, secrets, word, language) }
+    }
+    DisposableEffect(overlay) { onDispose { overlay?.close() } }
+    val actions = remember(overlay) {
         ReaderActions(toggle = { controls = !controls }, ask = { text, nearby -> latestAsk(text, nearby) },
-            translate = { translation = it.trim() }, note = { note = it }, failed = { openError = it })
+            translate = { overlay?.clear(); translation = ReaderTranslation.englishWord(it) ?: it.trim() },
+            highlight = overlay?.let { it::highlight },
+            note = { overlay?.clear(); note = it }, failed = { overlay?.clear(); openError = it })
     }
     val publication = prepared?.getOrNull()
     MaterialTheme(colorScheme = chrome) {
@@ -141,8 +148,12 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                 if (reader == null) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 } else {
-                    SwingPanel(factory = { reader.component }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                        update = { reader.appearance(resolved) }, background = paper)
+                    SwingPanel(factory = { overlay?.attach(reader.component) ?: reader.component },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        update = {
+                            reader.appearance(resolved)
+                            overlay?.theme(paper.luminance() < .179f)
+                        }, background = paper)
                     ReaderProgress(controls, progress, reader, chapter, publication.chapters.size, fixed,
                         showControls = { controls = true }, showChapters = { chaptersOpen = true })
                 }
@@ -231,6 +242,7 @@ internal data class ReaderActions(
     val toggle: () -> Unit = {},
     val ask: (String, String) -> Unit = { _, _ -> },
     val translate: (String) -> Unit = {},
+    val highlight: ((DesktopHighlight?) -> Unit)? = null,
     val note: (String) -> Unit = {},
     val failed: (String) -> Unit = {},
 )

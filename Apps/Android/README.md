@@ -2,15 +2,23 @@
 
 Native Kotlin and Jetpack Compose application. Android 12 (API 31) or newer.
 
-## Download the Android 1.2.4 preview
+## Download the Android 1.2.5 preview
 
-[Download the APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.4-unified-preview/CloudReader-1.2.4-android-debug.apk) for Android 12 or newer. This build is version code 8. See the [release notes, SHA-256 checksums and third-party notices](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.4-unified-preview).
+[Download the APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.5-unified-preview/CloudReader-1.2.5-android-debug.apk) for Android 12 or newer. This build is version code 9. See the [release notes, SHA-256 checksums and third-party notices](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.5-unified-preview).
 
 Choose **Rename** on Continue Reading or in a book’s shelf menu. Use the progress indicator to reveal the controls, jump to another point, or mark a favorite. EPUB now includes a contents list and preserves meaningful links while hiding empty page markers. In Ask AI, use History to find chats for the current book or switch to all conversations.
 
 Shelf covers come from each managed book file, so existing books need no re-import. EPUB and FB2 use embedded artwork, CBZ uses its first image and PDF uses its first page. Books without supported artwork keep the title card.
 
-The 1.2.4 APK uses the same preview certificate as 1.2.1, 1.2.2 and 1.2.3 (SHA-1 `E3:F7:0B:33:F7:71:2E:FC:B3:75:5B:82:59:5F:BF:43:19:1E:11:9B`). The public 1.2.0 APK used a different certificate and cannot update in place. If you use 1.2.0, keep your installation and its library data.
+The 1.2.5 APK uses the same preview certificate as 1.2.1 through 1.2.4 (SHA-1 `E3:F7:0B:33:F7:71:2E:FC:B3:75:5B:82:59:5F:BF:43:19:1E:11:9B`). The public 1.2.0 APK used a different certificate and cannot update in place. If you use 1.2.0, keep your installation and its library data.
+
+## Translate while reading
+
+In **Settings → Reading**, turn on **Translate selected English words** and choose a language. Long-press one English word in TXT, EPUB, FB2 or a PDF. The card appears beside the highlight. Tap the language on the card to change it or **Copy** beside the result to copy the translation. Extend the highlight to a phrase or tap × to dismiss the card. **Translate word** is also available in the native selection menu with automatic translation off.
+
+CloudReader uses the system translator when available. If the system has no suitable translator, the card offers a one-time download for a supported language. Once downloaded, the model works offline. The selected word stays on the device. Automatic language selection follows a supported non-English device language, falling back to Simplified Chinese.
+
+On older Android devices where the PDF viewer cannot select text, enable automatic translation and hold a printed English word. CloudReader recognizes the word near your fingertip on this device. Recognition works best with clear text and may miss unusual fonts.
 
 ## Build
 
@@ -61,7 +69,7 @@ Connection status remains visible below the Google row, with optional expandable
 
 Readers open with compact progress and a control for reopening the toolbar. TXT and EPUB also support tapping the reading surface to toggle controls. App appearance supports System, Light and Dark.
 
-Opening Ask AI from a book resumes its latest conversation and prepares bounded text near the reading position where available. New book chats enable context by default. Turn it off before sending to exclude book details. Settings supports searchable provider model lists, optional web search, and on-device answers with an already available Gemini Nano model when the device has no network connection. Selected English words can be translated with a supported installed Android translation language.
+Opening Ask AI from a book resumes its latest conversation and prepares bounded text near the reading position where available. New book chats enable context by default. Turn it off before sending to exclude book details. Settings supports searchable provider model lists, optional web search, and on-device answers with an already available Gemini Nano model when the device has no network connection.
 
 **Save copy** and **Restore copy** in AI settings transfer a saved profile, its options, and its origin-bound key through Android Credential Manager. Choose a password manager that syncs across your devices. Save another copy after changing settings. Removing a local key leaves earlier password-manager copies under the user's control.
 

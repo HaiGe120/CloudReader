@@ -6,11 +6,13 @@ provide file access, credential storage, PDF rendering and WebKit. The current
 reader scope follows the enabled iOS readers: TXT, PDF, EPUB, FB2 and CBZ.
 MOBI/AZW3/CBR remain importable storage-only formats.
 
-## Windows and Linux 1.2.4 preview
+## Windows and Linux 1.2.5 preview
 
-Download the Windows x64 MSI or Debian 12 amd64 DEB from the [unified 1.2.4 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.4-unified-preview). The release includes SHA-256 checksums, dependency notices and matching runtime source links. Windows uses an unsigned installer.
+Download the Windows x64 MSI or Debian 12 amd64 DEB from the [unified 1.2.5 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.5-unified-preview). The release includes SHA-256 checksums, dependency notices and matching runtime source links. Windows uses an unsigned installer.
 
-The shelf displays embedded covers and PDF first-page thumbnails. Click the reader’s progress indicator to reopen the controls. Ask AI resumes a book’s latest conversation and lets you review or exclude nearby text before sending with Ctrl+Enter. Settings offers app appearance, model browsing and optional provider web search. Word translation uses the configured AI provider. In Settings, choose a sync folder with the folder picker. Use Save question to write the draft or last question to a new text file.
+The shelf displays embedded covers and PDF first-page thumbnails. Click the reader’s progress indicator to reopen the controls. Ask AI resumes a book’s latest conversation and lets you review or exclude nearby text before sending with Ctrl+Enter. Settings offers app appearance, model browsing and optional provider web search. Manual translation uses your configured AI provider or local model. In Settings, choose a sync folder with the folder picker. Use Save question to write the draft or last question to a new text file.
+
+In **Settings → Reading**, enable **Translate selected English words**, choose **Translate to**, then click **Save settings**. Select one English word in TXT, EPUB, FB2 or a text-based PDF to display the translation beside the selection. Automatic translation is off by default. When enabled, the selected word and target language go to the configured provider without nearby book text or web search. Choose **Local only** before enabling the switch if you want to use a local model. Manual **Translate** remains available.
 
 To use a model already running on your computer, open Settings → On-device AI. Choose **Local only** or opt into local fallback, enter the local model ID and its port, then save. The server must offer OpenAI-compatible chat completions at `http://127.0.0.1:PORT/v1/chat/completions`. Choose a trusted server that runs the model locally. CloudReader sends no provider API key to that server and requests no web search. Remote only remains the default. Fallback tries your configured provider first on each request and switches to the local model on a connection or name resolution failure. Authentication failures and timeouts do not trigger a second request.
 

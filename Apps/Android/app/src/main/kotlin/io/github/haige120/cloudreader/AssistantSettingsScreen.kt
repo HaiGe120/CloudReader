@@ -187,26 +187,21 @@ fun SettingsScreen(
         Text("Settings", fontFamily = FontFamily.Serif, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
         Text("Library connection details stay on this device. Sync copies books, progress, favorites, deletions, and saved conversations.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SectionTitle("Reading")
-        val translate by app.preferences.observe("reader.translateWords", "false").collectAsState(initial = "false")
+        val translate by app.preferences.observe(WordTranslation.ENABLED, "false").collectAsState(initial = "false")
+        val target by app.preferences.observe(WordTranslation.TARGET, WordTranslation.AUTOMATIC).collectAsState(initial = WordTranslation.AUTOMATIC)
+        var showLanguages by remember { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Translate selected English words", Modifier.weight(1f))
-            Switch(translate.toBoolean(), { scope.launch { app.preferences.setBool("reader.translateWords", it) } },
+            Switch(translate.toBoolean(), { scope.launch { app.preferences.setBool(WordTranslation.ENABLED, it) } },
                 modifier = Modifier.semantics { contentDescription = "Translate selected English words" })
         }
-        if (translate.toBoolean()) {
-            val systemLanguage = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].toLanguageTag()
-            val target by app.preferences.observe("reader.translationTarget", systemLanguage).collectAsState(initial = systemLanguage)
-            var showLanguages by remember { mutableStateOf(false) }
-            TextButton(onClick = { showLanguages = true }) { Text("Translation language · " + java.util.Locale.forLanguageTag(target).displayName) }
-            if (showLanguages) ModelPicker(
-                title = "Translation language", searchLabel = "Search languages",
-                load = { WordTranslation.targets(activity) },
-                label = { java.util.Locale.forLanguageTag(it).displayName },
-                empty = "No matching installed languages. Check your device’s translation settings.",
-                choose = { scope.launch { app.preferences.set("reader.translationTarget", it) }; showLanguages = false },
-                dismiss = { showLanguages = false }
-            )
+        TextButton(onClick = { showLanguages = true }) {
+            Text("Translation language · " + WordTranslation.label(WordTranslation.target(activity, target)))
         }
+        if (showLanguages) TranslationLanguagePicker(activity, choose = { id ->
+            scope.launch { app.preferences.set(WordTranslation.TARGET, id) }
+            showLanguages = false
+        }, dismiss = { showLanguages = false })
         SectionTitle("App appearance")
         val appearance by app.preferences.observe("app.appearance", "system").collectAsState(initial = "system")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -377,6 +372,45 @@ private fun Field(label: String, value: String, onValue: (String) -> Unit, place
 @Composable
 private fun SecretField(label: String, value: String, onValue: (String) -> Unit, placeholder: String = "") {
     OutlinedTextField(value, onValueChange = onValue, modifier = Modifier.fillMaxWidth(), label = { Text(label) }, placeholder = { if (placeholder.isNotBlank()) Text(placeholder) }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+}
+
+@Composable
+internal fun TranslationLanguagePicker(activity: Activity, choose: (String) -> Unit, dismiss: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    // The system capability query may never respond. Render the downloadable languages first.
+    val supported = remember { ReaderTranslationEngine.supported() }
+    var installed by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(activity) { installed = ReaderTranslationEngine.installed(activity) }
+    val languages = remember(installed) {
+        (supported + installed).distinct().sortedBy { WordTranslation.label(it) }
+    }
+    val matches = languages.filter { id ->
+        val locale = java.util.Locale.forLanguageTag(id)
+        listOf(id, locale.displayName, locale.getDisplayName(locale), locale.getDisplayName(java.util.Locale.ENGLISH))
+            .any { it.contains(query.trim(), ignoreCase = true) }
+    }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("Translation language") }, text = {
+        Column {
+            OutlinedTextField(query, { query = it }, label = { Text("Search languages") }, singleLine = true)
+            Text("Translate on this device. If a language needs a download, you’ll be asked before it starts.",
+                Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+            LazyColumn(Modifier.fillMaxWidth().height(280.dp)) {
+                if (query.isBlank()) item {
+                    TextButton(onClick = { choose(WordTranslation.AUTOMATIC) }) {
+                        Text("System preference · " + WordTranslation.label(WordTranslation.target(activity, null)))
+                    }
+                }
+                if (matches.isEmpty()) item { Text("No matching languages.") }
+                items(matches, key = { it }) { id ->
+                    TextButton(onClick = { choose(id) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(WordTranslation.label(id), Modifier.weight(1f))
+                        if (ReaderTranslationEngine.matchingTarget(id, installed) != null)
+                            Text("On device", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = dismiss) { Text("Close") } })
 }
 
 @Composable

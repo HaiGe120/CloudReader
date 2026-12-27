@@ -317,7 +317,7 @@ internal fun saveDesktopSettings(settings:DesktopSettings,secrets:DesktopSecrets
 internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecrets,busy:Boolean=false,
     onConnect:(String,Map<String,String>,Map<String,String>,(Boolean,String)->Unit)->Unit,
     onSave:(Map<String,String>,Map<String,String>,(Boolean,String)->Unit)->Unit){
-    val fields=listOf("ai.localMode","ai.localModel","ai.localPort","app.appearance","ai.webSearch","folder.path","folder.enabled","webdav.url","webdav.user","webdav.enabled","ai.name","ai.protocol","ai.model","ai.endpoint",
+    val fields=listOf(TRANSLATE_WORDS,TRANSLATION_LANGUAGE,"ai.localMode","ai.localModel","ai.localPort","app.appearance","ai.webSearch","folder.path","folder.enabled","webdav.url","webdav.user","webdav.enabled","ai.name","ai.protocol","ai.model","ai.endpoint",
         "credentials.plaintext","googleDrive.clientID","googleDrive.enabled","googleDrive.useCustomCredentials","dropbox.appKey","dropbox.enabled","pcloud.appKey","pcloud.enabled",
         "sftp.enabled","sftp.host","sftp.port","sftp.username","sftp.directory","sftp.hostKey")
     var values by remember{mutableStateOf(fields.associateWith{settings.get(it,when(it){"ai.localPort"->"11434";"app.appearance"->"System";"ai.name"->"My AI";"ai.protocol"->"openAIResponses";"googleDrive.useCustomCredentials"->DesktopOAuth(settings,secrets).useCustomGoogleCredentials().toString();else->""})})}
@@ -348,6 +348,7 @@ internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecre
                 FilterChip(selected=values["app.appearance"]==mode, onClick={edit("app.appearance",mode)}, label={Text(mode)})
             }
         }
+        DesktopTranslationSettings(values, ::edit)
         Text("Sync destinations",fontFamily=FontFamily.Serif,fontSize=22.sp)
         Text("Connect Google Drive, choose your account and allow backup access. No client ID or secret is needed for the standard connection.",color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(useCustomGoogle){

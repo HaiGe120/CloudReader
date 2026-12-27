@@ -46,6 +46,33 @@ class TextReaderChromeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val sample = (1..500).joinToString("\n\n") { "Passage $it: This reading fixture has enough selectable words to exercise scrolling and horizontal pages." }
 
+    @Test fun nativeSelectionPublishesChangedAndClearedWordBounds() {
+        var highlight: Pair<String, Rect?> = "" to null
+        lateinit var page: SelectableBookText
+        compose.setContent {
+            androidx.compose.ui.viewinterop.AndroidView(factory = { context ->
+                SelectableBookText(context) { text, anchor -> highlight = text to anchor }.apply {
+                    page = this
+                    setTextIsSelectable(true)
+                    text = "dawn dusk"
+                    textSize = 24f
+                }
+            })
+        }
+        compose.runOnIdle {
+            val passage = page.text as android.text.Spannable
+            android.text.Selection.setSelection(passage, 0, 4)
+            assertEquals("dawn", highlight.first)
+            val dawn = requireNotNull(highlight.second)
+            assertTrue(!dawn.isEmpty)
+            android.text.Selection.setSelection(passage, 5, 9)
+            assertEquals("dusk", highlight.first)
+            assertTrue(requireNotNull(highlight.second).left > dawn.left)
+            android.text.Selection.removeSelection(passage)
+            assertEquals("" to null, highlight)
+        }
+    }
+
     @Test fun favoritesAndPageTurnsAreAvailableInTheScrollingReader() {
         val favorite = mutableStateOf(false)
         val progress = mutableStateOf(0.0)

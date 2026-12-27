@@ -9,7 +9,10 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import androidx.pdf.ExperimentalPdfApi
+import androidx.pdf.PdfPoint
 import androidx.pdf.view.PdfView
+import kotlinx.coroutines.runBlocking
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -46,6 +49,7 @@ class PdfReaderLifecycleTest {
                     watchFirstContentLoad(fragment, contentLoaded)
                 }
                 awaitRendered(scenario, uri, contentLoaded)
+                if (needsPdfWordLookup()) checkWordLookup(scenario)
                 scenario.onActivity { activity ->
                     val manager = activity.supportFragmentManager
                     val original = requireNotNull(manager.findFragmentByTag(PDF_TAG))
@@ -64,6 +68,24 @@ class PdfReaderLifecycleTest {
             }
         } finally {
             folder.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
+    private fun checkWordLookup(scenario: ActivityScenario<EpubReaderActivity>) {
+        lateinit var document: androidx.pdf.PdfDocument
+        scenario.onActivity { activity ->
+            val fragment = requireNotNull(activity.supportFragmentManager.findFragmentByTag(PDF_TAG))
+            document = requireNotNull(fragment.view?.let(::findPdfView)?.pdfDocument)
+        }
+        val paint = Paint().apply { textSize = 20f }
+        val x = 20f + paint.measureText("CloudReader ") + paint.measureText("isolated") / 2
+        runBlocking {
+            val hit = requireNotNull(pdfWordAt(document, PdfPoint(0, x, 73f)))
+            assertEquals("isolated", hit.word)
+            assertTrue(hit.bounds.contains(x, 73f))
+            // Nearby words in the same raster tile must not be selected on a blank press.
+            assertEquals(null, pdfWordAt(document, PdfPoint(0, x, 105f)))
         }
     }
 

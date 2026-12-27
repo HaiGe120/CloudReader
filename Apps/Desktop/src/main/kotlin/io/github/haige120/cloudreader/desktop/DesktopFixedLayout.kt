@@ -139,6 +139,7 @@ internal open class FixedDesktopHost(
 
     init {
         scroll.viewport.addChangeListener {
+            if (pdf && !closed) actions.highlight?.invoke(null)
             if (scrolling && count > 0 && !layingOut && !closed) {
                 val middle = scroll.viewport.viewPosition.y + scroll.viewport.height / 2
                 val nearest = (middle / rowHeight).coerceIn(0, count - 1)
@@ -330,6 +331,14 @@ internal open class FixedDesktopHost(
                 override fun mouseClicked(event: MouseEvent) {
                     if (SwingUtilities.isLeftMouseButton(event) && !event.isPopupTrigger) actions.toggle()
                 }
+                override fun mouseReleased(event: MouseEvent) {
+                    if (!pdf || !SwingUtilities.isLeftMouseButton(event) || event.isPopupTrigger) return
+                    start = null
+                    val callback = actions.highlight ?: return
+                    if (selected.isEmpty()) return
+                    val anchor = selected.map { it.bounds }.reduce(Rectangle::union)
+                    callback(DesktopHighlight(selectedText, SwingUtilities.convertRectangle(this@PageCanvas, anchor, scroll)))
+                }
                 override fun mouseDragged(event: MouseEvent) {
                     if (!pdf) return
                     val begin = start ?: return
@@ -361,6 +370,7 @@ internal open class FixedDesktopHost(
             start = null
             selected = emptyList()
             selectedText = ""
+            actions.highlight?.invoke(null)
             repaint()
         }
         private fun boundsFor(index: Int, image: BufferedImage): Rectangle {

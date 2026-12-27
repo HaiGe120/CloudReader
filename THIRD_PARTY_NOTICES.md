@@ -51,3 +51,5 @@ separate assets in the same release. The project's MIT license applies to
 CloudReader's original code, not all bundled dependencies or platform SDKs.
 
 Android uses AndroidX Credential Manager (Apache License 2.0) for user-initiated AI profile transfer and Google ML Kit for optional on-device generation. [ML Kit GenAI terms](https://developers.google.com/ml-kit/genai-terms).
+
+The Android 1.2.5 preview uses Google ML Kit [on-device translation](https://developers.google.com/ml-kit/language/translation/android) 17.0.3 and [bundled text recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) 16.0.1. The [translation usage guidelines](https://developers.google.com/ml-kit/language/translation/translation-terms) apply. Google provides the [translation attribution artwork](https://cloud.google.com/translate/attribution). The accompanying CloudReader-1.2.5-third-party-notices.zip includes the additional dependency notices.

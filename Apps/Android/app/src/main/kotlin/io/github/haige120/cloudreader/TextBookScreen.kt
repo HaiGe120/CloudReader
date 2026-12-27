@@ -1,12 +1,16 @@
 package io.github.haige120.cloudreader
 
 import android.content.Context
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
+import androidx.appcompat.widget.AppCompatTextView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
@@ -208,6 +212,10 @@ internal fun TextReaderContent(
     onClose: () -> Unit,
     onAsk: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    DisposableEffect(bookId, context) {
+        onDispose { WordTranslation.clear(context) }
+    }
     var controlsVisible by rememberSaveable(bookId) { mutableStateOf(false) }
     var appearanceVisible by rememberSaveable(bookId) { mutableStateOf(false) }
     val resolvedTheme = if (appearance.theme == "system") appTheme else appearance.theme
@@ -582,7 +590,76 @@ private fun ColorChoice(value: String, selected: Boolean, onClick: () -> Unit) {
     })
 }
 
-private fun selectableText(context: android.content.Context, onAsk: (String) -> Unit, onContentTap: () -> Unit): TextView = TextView(context).apply {
+/** The same native selection behavior applies to the scrolling, single and facing readers. */
+internal class SelectableBookText @JvmOverloads constructor(
+    context: Context,
+    private val changed: (String, Rect?) -> Unit = { text, anchor ->
+        WordTranslation.selectionChanged(context, text, anchor)
+    },
+) : AppCompatTextView(context) {
+    private var watching = false
+    private val trackPosition = ViewTreeObserver.OnPreDrawListener {
+        if (watching) updateSelection()
+        true
+    }
+    private var lastWord: String? = null
+    private var lastAnchor: Rect? = null
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (!isAttachedToWindow) return
+        val length = kotlin.math.abs(selEnd - selStart)
+        if (selStart < 0 || selEnd < 0 || length !in 1..120) {
+            stopWatching()
+            return
+        }
+        if (!watching) {
+            watching = true
+            // Parent scrolling and page swipes change the screen rect without
+            // necessarily changing the selection offsets or the TextView layout.
+            viewTreeObserver.addOnPreDrawListener(trackPosition)
+        }
+        updateSelection()
+    }
+
+    private fun updateSelection() {
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        val lines = layout
+        if (lines == null || start < 0 || end - start !in 1..120 || end > text.length) return
+        val first = lines.getLineForOffset(start)
+        val last = lines.getLineForOffset(end - 1)
+        val x1 = lines.getPrimaryHorizontal(start)
+        val x2 = if (end == lines.getLineEnd(last)) lines.getLineRight(last) else lines.getPrimaryHorizontal(end)
+        val bounds = RectF(
+            if (first == last) minOf(x1, x2) else 0f, lines.getLineTop(first).toFloat(),
+            if (first == last) maxOf(x1, x2) else lines.width.toFloat(), lines.getLineBottom(last).toFloat(),
+        )
+        bounds.offset((totalPaddingLeft - scrollX).toFloat(), (totalPaddingTop - scrollY).toFloat())
+        val anchor = readerSelectionAnchor(bounds)
+        val word = if (anchor != null) text.subSequence(start, end).toString() else null
+        if (lastWord != word || lastAnchor != anchor) {
+            lastWord = word
+            lastAnchor = anchor
+            changed(word.orEmpty(), anchor)
+        }
+    }
+
+    fun stopWatching() {
+        if (watching) viewTreeObserver.removeOnPreDrawListener(trackPosition)
+        watching = false
+        if (lastWord != null) changed("", null)
+        lastWord = null
+        lastAnchor = null
+    }
+
+    override fun onDetachedFromWindow() {
+        stopWatching()
+        super.onDetachedFromWindow()
+    }
+}
+
+private fun selectableText(context: android.content.Context, onAsk: (String) -> Unit, onContentTap: () -> Unit): TextView = SelectableBookText(context).apply {
     // Observe taps without consuming events: TextView keeps native long-press selection,
     // ScrollView keeps vertical drags, and the pager keeps horizontal swipes.
     var selectionAtDown = false
@@ -621,7 +698,10 @@ private fun selectableText(context: android.content.Context, onAsk: (String) -> 
             mode.finish()
             return true
         }
-        override fun onDestroyActionMode(mode: ActionMode) { selecting = false }
+        override fun onDestroyActionMode(mode: ActionMode) {
+            selecting = false
+            stopWatching()
+        }
     }
 }
 

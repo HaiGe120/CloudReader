@@ -28,6 +28,7 @@ import java.io.File
 class PublicationReaderActivity:FragmentActivity(){
     private val app get()=application as CloudReaderApp
     private var web:WebView?=null
+    private val selection = WebSelectionObserver(this, { web })
     private var prepared:PreparedPublication?=null
     private var book:BookRecord?=null
     private var session:ReaderSession?=null
@@ -147,25 +148,47 @@ class PublicationReaderActivity:FragmentActivity(){
                         settings.setSupportMultipleWindows(false)
                         addJavascriptInterface(Bridge(),"nativeReader")
                         webViewClient=object:WebViewClient(){
+                            private var page = 0L
+
+                            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                page++
+                            }
+
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 if (request.isForMainFrame) openChapterLink(request.url)
                                 return true
                             }
-                            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse?{
-                                val safe=request.url.scheme=="file"&&runCatching{File(request.url.path.orEmpty()).canonicalPath.startsWith(publication.root.canonicalPath+File.separator)}.getOrDefault(false)
-                                return if(safe)null else WebResourceResponse("text/plain","utf-8",java.io.ByteArrayInputStream(ByteArray(0)))
+                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                val file = request.url.path?.let(::File)
+                                val safe = request.url.scheme == "file" && file != null && runCatching {
+                                    file.canonicalPath.startsWith(publication.root.canonicalPath + File.separator)
+                                }.getOrDefault(false)
+                                if (!safe) return WebResourceResponse("text/plain", "utf-8", ByteArray(0).inputStream())
+                                if (!request.isForMainFrame || publication.chapters.none { it.file == file }) return null
+                                // Hide text in the document itself before Chromium paints its first tile.
+                                // Hiding the WebView alone leaves stale text behind the selection toolbar.
+                                return runCatching {
+                                    val page = requireNotNull(file).readText().replaceFirst(
+                                        "<head>", """<head><style id="pending-reader">body{visibility:hidden}</style>"""
+                                    )
+                                    WebResourceResponse("text/html", "utf-8", page.byteInputStream())
+                                }.getOrNull()
                             }
                             override fun onPageFinished(view: WebView, url: String) {
                                 if (Uri.parse(url).path != publication.chapters[chapter].file.absolutePath) return
+                                val id = page
                                 view.evaluateJavascript(ReflowScript.script) {
-                                    if (web !== view || Uri.parse(url).path != publication.chapters[chapter].file.absolutePath)
+                                    if (web !== view || id != page || Uri.parse(url).path != publication.chapters[chapter].file.absolutePath)
                                         return@evaluateJavascript
                                     configure()
                                     val restore = pendingFragment?.let { "reader.restoreFragment(${org.json.JSONObject.quote(it)})" }
                                         ?: sourceAnchor?.let { "reader.restoreSource($it)" } ?: "reader.restore($fraction)"
                                     pendingFragment = null
                                     loading = false
-                                    view.evaluateJavascript(restore, null)
+                                    view.evaluateJavascript(
+                                        "try { $restore } finally { document.getElementById('pending-reader')?.remove() }",
+                                        null
+                                    )
                                 }
                             }
                         }
@@ -240,22 +263,24 @@ class PublicationReaderActivity:FragmentActivity(){
 
     override fun onActionModeStarted(mode: android.view.ActionMode) {
         super.onActionModeStarted(mode)
-        val view = web ?: return
+        if (web == null) return
+        selection.start(mode)
         mode.menu.add(0, 19303, 100, "Ask AI").setOnMenuItemClickListener {
             book?.let(::askAboutBook)
             true
         }
-        lifecycleScope.launch {
-            if (app.preferences.getBool("reader.translateWords")) {
-                mode.menu.add(0, WordTranslation.MENU_ID, 101, "Translate word").setOnMenuItemClickListener {
-                    view.evaluateJavascript("String(getSelection()).slice(0,101)") { value ->
-                        val word = runCatching { org.json.JSONArray("[$value]").getString(0) }.getOrDefault("")
-                        WordTranslation.show(this@PublicationReaderActivity, word)
-                    }
-                    true
-                }
-            }
+        WordTranslation.addAction(this, mode.menu)
+        mode.menu.findItem(WordTranslation.MENU_ID)?.setOnMenuItemClickListener {
+            selection.selectedText(mode, 121) { WordTranslation.show(this, it) }
+            true
         }
+        mode.invalidate()
+        web?.postInvalidateOnAnimation()
+    }
+
+    override fun onActionModeFinished(mode: android.view.ActionMode) {
+        selection.stop(mode)
+        super.onActionModeFinished(mode)
     }
 
     private fun readerPalette(value: ReadingAppearance): EpubReaderPalette {
@@ -329,5 +354,5 @@ class PublicationReaderActivity:FragmentActivity(){
         super.onSaveInstanceState(outState)
     }
     override fun onStop(){session?.let{app.applicationScope.launch{it.flush()}};super.onStop()}
-    override fun onDestroy(){web?.removeJavascriptInterface("nativeReader");web?.stopLoading();web?.destroy();web=null;prepared?.root?.let{root->app.applicationScope.launch{root.deleteRecursively()}};super.onDestroy()}
+    override fun onDestroy(){selection.stop();web?.removeJavascriptInterface("nativeReader");web?.stopLoading();web?.destroy();web=null;prepared?.root?.let{root->app.applicationScope.launch{root.deleteRecursively()}};super.onDestroy()}
 }

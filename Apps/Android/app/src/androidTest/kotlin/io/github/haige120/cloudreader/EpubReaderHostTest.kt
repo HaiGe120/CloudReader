@@ -54,6 +54,36 @@ import java.util.zip.ZipOutputStream
 @OptIn(ExperimentalReadiumApi::class)
 @RunWith(AndroidJUnit4::class)
 class EpubReaderHostTest {
+    @Test fun longPressPublishesTheVisibleWordWithoutInvokingAMenuItem() = withReader { reader ->
+        reader.await("The publication must finish applying its reading style") {
+            reader.javascript("document.body.hasAttribute('data-cloudreader-applied')") == "true"
+        }
+        val position = JSONObject(requireNotNull(reader.javascript("""
+            (() => {
+                const range = document.createRange();
+                const title = document.querySelector('h1').firstChild;
+                range.setStart(title, 2);
+                range.setEnd(title, 7);
+                const rect = range.getBoundingClientRect();
+                return {x: rect.left + rect.width/2, y: rect.top + rect.height/2, width: innerWidth};
+            })()
+        """.trimIndent())))
+        val coordinates = CoordinatesProvider {
+            val web = reader.visibleWebView()
+            val origin = IntArray(2).also(web::getLocationOnScreen)
+            val scale = web.width / position.getDouble("width")
+            floatArrayOf((origin[0] + position.getDouble("x") * scale).toFloat(),
+                (origin[1] + position.getDouble("y") * scale).toFloat())
+        }
+        onView(withId(R.id.epub_viewer_container)).perform(GeneralClickAction(Tap.LONG, coordinates, Press.FINGER))
+        reader.await("A real Readium long press must expose the selected word and its screen bounds") {
+            val (text, anchor) = reader.highlight
+            text.trim() == "quiet" && anchor != null && !anchor.isEmpty
+        }
+        reader.javascript("getSelection().removeAllRanges(); true")
+        reader.await("Deselecting must clear the automatic translation") { reader.highlight == ("" to null) }
+    }
+
     @Test fun chapterLinksStayDistinctFromMarkersAndNativeContentsRemainAvailable() = withReader { reader ->
         reader.await("Chapter styles and Readium pagination must finish applying") {
             reader.javascript("getComputedStyle(document.getElementById('marker').parentElement).textAlign === 'start'") == "true"
@@ -215,6 +245,7 @@ class EpubReaderHostTest {
                         activity, chrome, R.id.epub_viewer_container,
                         onSettingChanged = { key, value -> reader.changes[key] = value },
                         onLocatorChanged = {},
+                        onHighlight = { text, anchor -> reader.highlight = text to anchor },
                     )
                     reader.host.attach(publication, initialLocator = null, appearance = EpubReaderAppearance(theme = "light"))
                 }
@@ -237,6 +268,7 @@ class EpubReaderHostTest {
         private val chrome: NativeReaderChrome,
     ) {
         lateinit var host: EpubReaderHost
+        @Volatile var highlight: Pair<String, Rect?> = "" to null
         val changes: MutableMap<String, String> = Collections.synchronizedMap(mutableMapOf())
 
         fun onMain(action: () -> Unit) { scenario.onActivity { action() } }

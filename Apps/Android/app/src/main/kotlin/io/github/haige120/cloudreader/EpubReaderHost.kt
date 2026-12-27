@@ -1,6 +1,8 @@
 package io.github.haige120.cloudreader
 
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.os.Bundle
 import android.widget.Toast
@@ -37,6 +39,9 @@ internal class EpubReaderHost(
     private val onLocatorChanged: suspend (Locator) -> Unit,
     private val onSelectedText: (String) -> Unit = {},
     private val appAppearance: String = "system",
+    onHighlight: (String, android.graphics.Rect?) -> Unit = { text, anchor ->
+        WordTranslation.selectionChanged(activity, text, anchor)
+    },
 ) {
     var navigator: EpubNavigatorFragment? = null
         private set
@@ -48,6 +53,7 @@ internal class EpubReaderHost(
     private var appearanceDialog: Dialog? = null
     private val settingsMutex = Mutex()
     private var closed = false
+    private val selection = WebSelectionObserver(activity, { navigator?.publicationView }, onHighlight)
 
     fun attach(publication: Publication, initialLocator: Locator?, appearance: EpubReaderAppearance) {
         check(navigator == null && !closed)
@@ -61,22 +67,31 @@ internal class EpubReaderHost(
             configuration = EpubNavigatorFragment.Configuration(
                 selectionActionModeCallback = object : android.view.ActionMode.Callback {
                     override fun onCreateActionMode(mode: android.view.ActionMode, menu: android.view.Menu): Boolean {
+                        // Readium substitutes our callback for WebView's system actions.
+                        menu.add(0, android.R.id.copy, 0, android.R.string.copy)
                         WordTranslation.addAction(activity, menu)
                         menu.add(0, 9321, 100, "Ask AI")
+                        selection.start(mode)
                         return true
                     }
                     override fun onPrepareActionMode(mode: android.view.ActionMode, menu: android.view.Menu) = false
                     override fun onActionItemClicked(mode: android.view.ActionMode, item: android.view.MenuItem): Boolean {
-                        if (item.itemId != 9321 && item.itemId != WordTranslation.MENU_ID) return false
-                        activity.lifecycleScope.launch {
-                            navigator?.currentSelection()?.locator?.text?.highlight?.takeIf(String::isNotBlank)?.let { text ->
-                                if (item.itemId == WordTranslation.MENU_ID) WordTranslation.show(activity, text) else onSelectedText(text)
+                        when (item.itemId) {
+                            android.R.id.copy -> selection.selectedText(mode, 256_001) { text ->
+                                if (text.length > 256_000) {
+                                    Toast.makeText(activity, "Select a shorter passage to copy.", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    activity.getSystemService(ClipboardManager::class.java)
+                                        ?.setPrimaryClip(ClipData.newPlainText("Book passage", text))
+                                }
                             }
-                            mode.finish()
+                            WordTranslation.MENU_ID -> selection.selectedText(mode, 121) { WordTranslation.show(activity, it) }
+                            9321 -> selection.selectedText(mode, 18_000, onSelectedText)
+                            else -> return false
                         }
                         return true
                     }
-                    override fun onDestroyActionMode(mode: android.view.ActionMode) = Unit
+                    override fun onDestroyActionMode(mode: android.view.ActionMode) = selection.stop(mode)
                 },
                 readiumCssRsProperties = RsProperties(
                     // Readium's default CSS waits until 60em before allowing two columns.
@@ -210,6 +225,7 @@ internal class EpubReaderHost(
 
     fun close() {
         closed = true
+        selection.stop()
         seekJob?.cancel()
         contentsDialog?.dismiss()
         contentsDialog = null

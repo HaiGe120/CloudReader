@@ -14,8 +14,11 @@ import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.commit
 import androidx.lifecycle.lifecycleScope
 import androidx.pdf.PdfDocument
+import androidx.pdf.PdfPoint
 import androidx.pdf.ExperimentalPdfApi
 import androidx.pdf.selection.model.TextSelection
+import androidx.pdf.selection.ContextMenuComponent
+import androidx.pdf.selection.SelectionMenuComponent
 import androidx.pdf.selection.Selection
 import androidx.pdf.view.PdfView
 import androidx.pdf.viewer.fragment.PdfViewerFragment
@@ -36,8 +39,9 @@ class PdfReaderActivity : FragmentActivity() {
     private var appearance = EpubReaderAppearance(layout = "facing")
     private var appearanceDialog: android.app.Dialog? = null
     private var appTheme: String? = null
-    private var translationEnabled = false
     private var documentView: PdfView? = null
+    private var wordLookup: PdfWordLookup? = null
+    private var touchOnOverlay = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,7 +82,6 @@ class PdfReaderActivity : FragmentActivity() {
             }
             chrome.bindFavorite(application as CloudReaderApp, resolved)
             book = resolved
-            translationEnabled = (application as CloudReaderApp).preferences.getBool("reader.translateWords")
             onSelection(null)
             chrome.setTitle(book.title)
             if (totalPages == 0) chrome.setProgress("${(book.progress * 100).toInt().coerceIn(0, 100)}%")
@@ -97,6 +100,11 @@ class PdfReaderActivity : FragmentActivity() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         applyAppearance()
+    }
+
+    override fun onStop() {
+        wordLookup?.clear()
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -128,7 +136,15 @@ class PdfReaderActivity : FragmentActivity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (::contentTaps.isInitialized) contentTaps.observe(event)
+        if (::contentTaps.isInitialized) {
+            // Let the translation card receive its own taps without toggling controls underneath.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                touchOnOverlay = WordTranslation.containsCard(this, event.rawX, event.rawY)
+            }
+            if (touchOnOverlay) return super.dispatchTouchEvent(event)
+            wordLookup?.observe(event, event.actionMasked == MotionEvent.ACTION_DOWN && chrome.containsContentPoint(event.rawX, event.rawY))
+            contentTaps.observe(event)
+        }
         return super.dispatchTouchEvent(event)
     }
 
@@ -139,19 +155,29 @@ class PdfReaderActivity : FragmentActivity() {
 
     internal fun onPdfViewCreated(pdfView: PdfView) {
         documentView = pdfView
+        if (needsPdfWordLookup()) lifecycleScope.launch {
+            if ((application as CloudReaderApp).preferences.getBool(WordTranslation.ENABLED) && documentView === pdfView) {
+                wordLookup = PdfWordLookup(this@PdfReaderActivity, pdfView)
+            }
+        }
         applyAppearance()
     }
 
     internal fun onPdfViewDestroyed() {
+        wordLookup?.clear()
+        wordLookup = null
         documentView = null
         totalPages = 0
+        onSelection(null)
     }
 
     @OptIn(ExperimentalPdfApi::class)
-    internal fun onSelection(text: String?) {
+    internal fun onSelection(value: TextSelection?) {
         runOnUiThread {
-            selectedText = text.orEmpty().take(18_000)
-            chrome.setTranslateAction(translationEnabled && selectedText.isNotBlank()) { WordTranslation.show(this, selectedText) }
+            wordLookup?.clear()
+            selectedText = value?.text?.toString().orEmpty().take(18_000)
+            updateTranslation(value)
+            chrome.setTranslateAction(selectedText.isNotBlank()) { WordTranslation.show(this, selectedText) }
             chrome.setSelectionAction(true) {
                 val document = documentView?.pdfDocument
                 val selection = selectedText
@@ -183,9 +209,29 @@ class PdfReaderActivity : FragmentActivity() {
     }
 
     @OptIn(ExperimentalPdfApi::class)
+    private fun updateTranslation(selection: TextSelection?) {
+        val viewer = documentView
+        if (viewer == null || selection == null || selectedText.length !in 1..120) {
+            WordTranslation.selectionChanged(this, "")
+            return
+        }
+        // PDF bounds are page coordinates. Convert again after zooming or moving the page.
+        val anchor = selection.bounds.firstNotNullOfOrNull { area ->
+            val start = viewer.pdfToViewPoint(PdfPoint(area.pageNum, area.left, area.top))
+            val end = viewer.pdfToViewPoint(PdfPoint(area.pageNum, area.right, area.bottom))
+            if (start == null || end == null) null
+            else viewer.readerSelectionAnchor(RectF(start.x, start.y, end.x, end.y))
+        }
+        if (anchor != null || selection.bounds.isEmpty()) WordTranslation.selectionChanged(this, selectedText, anchor)
+        else WordTranslation.selectionChanged(this, "")
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
     internal fun onPage(range: PdfPageRange) {
         runOnUiThread {
             val viewer = documentView ?: return@runOnUiThread
+            wordLookup?.viewportChanged()
+            if (selectedText.isNotEmpty()) updateTranslation(viewer.currentSelection as? TextSelection)
             visiblePage = range.first
             totalPages = range.count
             val description = if (range.first == range.last) "Page ${range.first + 1}" else "Pages ${range.first + 1} to ${range.last + 1}"
@@ -305,9 +351,20 @@ class CloudPdfFragment : PdfViewerFragment() {
         (activity as? PdfReaderActivity)?.onPdfViewCreated(pdfView)
         val app = activity?.application as? CloudReaderApp ?: return
         if (bookID.isNotBlank() && readerSession == null) createReaderSession(app)
+        // The contextual menu stays reachable even if the reader toolbar is hidden.
+        pdfView.addSelectionMenuItemPreparer(object : PdfView.SelectionMenuItemPreparer {
+            override fun onPrepareSelectionMenuItems(components: MutableList<ContextMenuComponent>) {
+                if (pdfView.currentSelection !is TextSelection || components.any { it.key == WordTranslation.MENU_ID }) return
+                components.add(SelectionMenuComponent(WordTranslation.MENU_ID, "Translate word", "Translate selected word") {
+                    val text = (pdfView.currentSelection as? TextSelection)?.text?.toString()
+                    close()
+                    if (activePdfView === pdfView && text != null) WordTranslation.show(pdfView.context, text)
+                })
+            }
+        })
         pdfView.addOnSelectionChangedListener(object : PdfView.OnSelectionChangedListener {
             override fun onSelectionChanged(newSelection: Selection?) {
-                (activity as? PdfReaderActivity)?.onSelection((newSelection as? TextSelection)?.text?.toString())
+                if (activePdfView === pdfView) (activity as? PdfReaderActivity)?.onSelection(newSelection as? TextSelection)
             }
         })
         pdfView.addOnViewportChangedListener(object : PdfView.OnViewportChangedListener {

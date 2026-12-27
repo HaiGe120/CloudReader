@@ -5,6 +5,14 @@ import io.github.haige120.cloudreader.core.application.resumeReflowPosition
 import io.github.haige120.cloudreader.core.reader.PreparedPublication
 import io.github.haige120.cloudreader.core.reader.ReflowScript
 import javafx.application.Platform
+import javafx.animation.PauseTransition
+import javafx.scene.input.MouseEvent
+import javafx.scene.input.MouseButton
+import javafx.scene.input.KeyEvent
+import javafx.scene.input.KeyCode
+import javafx.util.Duration
+import org.w3c.dom.events.EventTarget
+import java.awt.Rectangle
 import javafx.concurrent.Worker
 import javafx.embed.swing.JFXPanel
 import javafx.scene.Scene
@@ -66,6 +74,8 @@ internal class ReflowDesktopHost(
     private val closed = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CloudReader excerpts").apply { isDaemon = true } }
     val bridge = Bridge()
+    private var selecting = false
+    private var pendingTap: PauseTransition? = null
     init {
         Platform.setImplicitExit(false)
         Platform.runLater {
@@ -75,6 +85,24 @@ internal class ReflowDesktopHost(
             view.engine.setCreatePopupHandler { null }
             view.engine.setConfirmHandler { false }
             view.isContextMenuEnabled = false
+            if (actions.highlight != null) {
+                // A double-click selects a word. Do not resize the page between clicks.
+                pendingTap = PauseTransition(Duration.millis(300.0)).apply { setOnFinished { swing(toggle) } }
+                view.addEventFilter(MouseEvent.MOUSE_PRESSED) { event ->
+                    pendingTap?.stop()
+                    selecting = event.button == MouseButton.PRIMARY
+                    clearHighlight()
+                }
+                view.addEventFilter(MouseEvent.MOUSE_RELEASED) {
+                    if (selecting) {
+                        selecting = false
+                        Platform.runLater { reportSelection() }
+                    }
+                }
+                view.addEventFilter(KeyEvent.KEY_PRESSED) { event ->
+                    if (event.code == KeyCode.ESCAPE) clearHighlight()
+                }
+            }
             view.setOnContextMenuRequested { event ->
                 event.consume()
                 val text = highlighted()
@@ -97,6 +125,14 @@ internal class ReflowDesktopHost(
                     val window = view.engine.executeScript("window") as JSObject
                     window.setMember("nativeReader", bridge)
                     view.engine.executeScript(ReflowScript.script)
+                    if (actions.highlight != null) {
+                        // Listen to the prepared document directly. No translation API is exposed to book scripts.
+                        val document = view.engine.document as EventTarget
+                        document.addEventListener("selectionchange", {
+                            if (!selecting) Platform.runLater { reportSelection() }
+                        }, true)
+                        document.addEventListener("scroll", { clearHighlight() }, true)
+                    }
                     loaded = true
                     configure()
                     restore()
@@ -113,7 +149,32 @@ internal class ReflowDesktopHost(
     private fun isCurrentChapter(url: String) =
         publication.resolveLink(url)?.file == publication.chapters[chapterIndex].file.absoluteFile
     private fun swing(block: () -> Unit) = SwingUtilities.invokeLater { if (!closed.get()) block() }
+    private fun clearHighlight() {
+        actions.highlight?.let { callback -> swing { callback(null) } }
+    }
+    private fun reportSelection() {
+        val callback = actions.highlight ?: return
+        if (selecting || !loaded || closed.get()) return
+        val value = web?.engine?.executeScript("""
+            (() => {
+                const selection = window.getSelection()
+                if (!selection || selection.isCollapsed || !selection.rangeCount) return null
+                const rect = selection.getRangeAt(0).getBoundingClientRect()
+                if (rect.bottom <= 0 || rect.right <= 0 || rect.top >= innerHeight || rect.left >= innerWidth) return null
+                return [String(selection).slice(0, 121), rect.left, rect.top, rect.width, rect.height]
+            })()
+        """.trimIndent()) as? JSObject
+        val selection = value?.let {
+            fun pixel(index: Int) = (it.getSlot(index) as Number).toInt()
+            DesktopHighlight(it.getSlot(0).toString(), Rectangle(pixel(1), pixel(2), pixel(3), pixel(4)))
+        }
+        if (selection != null) pendingTap?.stop()
+        swing { callback(selection) }
+    }
     private fun load() {
+        clearHighlight()
+        selecting = false
+        pendingTap?.stop()
         loaded = false
         lastPage = false
         web?.engine?.load(publication.chapters[chapterIndex].file.toURI().toASCIIString())
@@ -131,6 +192,7 @@ internal class ReflowDesktopHost(
     }
     private fun navigate(index: Int, target: Double, fragment: String? = null) {
         if (closed.get() || index !in publication.chapters.indices) return
+        clearHighlight()
         val sameChapter = index == chapterIndex
         sourceAnchor = null
         fraction = target
@@ -144,6 +206,7 @@ internal class ReflowDesktopHost(
         Platform.runLater { navigate(index, target) }
     }
     private fun configure() {
+        clearHighlight()
         val p = currentAppearance.validated()
         val bg = p.paperColor()
         val fg = if (p.theme == "Custom") p.customForeground else if (p.theme == "Dark") "#eee9df" else "#292621"
@@ -186,7 +249,7 @@ internal class ReflowDesktopHost(
     }.getOrNull()
     override fun close() {
         closed.set(true)
-        Platform.runLater { worker.shutdownNow(); web?.engine?.load(null); panel.scene = null; web = null }
+        Platform.runLater { pendingTap?.stop(); worker.shutdownNow(); web?.engine?.load(null); panel.scene = null; web = null }
     }
     private var lastPage = false
     inner class Bridge {
@@ -223,7 +286,9 @@ internal class ReflowDesktopHost(
                 swing { actions.note(text ?: "This note couldn’t be opened.") }
             }
         }
-        fun tap() = swing(toggle)
+        fun tap() {
+            pendingTap?.playFromStart() ?: swing(toggle)
+        }
     }
 }
 
