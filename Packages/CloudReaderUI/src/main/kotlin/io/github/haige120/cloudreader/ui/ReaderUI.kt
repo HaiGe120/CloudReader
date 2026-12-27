@@ -34,7 +34,8 @@ private val accent: Color
     @Composable get() = if (MaterialTheme.colorScheme.surface.luminance() < .179f) Color(0xFF9ED6BF) else Color(0xFF2E6352)
 
 private fun fraction(value: Double) = value.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
-private fun percentage(progress: Double) = "${(fraction(progress) * 100).roundToInt()}%"
+/** Match the library and iOS. A partially read last page must not display 100%. */
+fun readingPercentage(progress: Double) = "${(fraction(progress) * 100).toInt()}%"
 
 private enum class Symbol { BACK, NEXT, HIDE, ASK, BOOKMARK, SAVED }
 
@@ -134,7 +135,7 @@ fun CompactReadingProgress(progress: Double, onShow: () -> Unit) {
     val ink = MaterialTheme.colorScheme.onSurface
     val tint = accent
     Box(Modifier.fillMaxWidth().height(24.dp).clickable(role = Role.Button, onClick = onShow)
-        .semantics { contentDescription = "Show reading controls"; stateDescription = percentage(value) },
+        .semantics { contentDescription = "Show reading controls"; stateDescription = readingPercentage(value) },
         contentAlignment = Alignment.Center) {
         Row(Modifier.padding(horizontal = 22.dp).widthIn(max = 360.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -143,7 +144,7 @@ fun CompactReadingProgress(progress: Double, onShow: () -> Unit) {
                 drawLine(ink.copy(alpha = .16f), Offset(0f, y), Offset(size.width, y), size.height, StrokeCap.Round)
                 if (value > 0) drawLine(tint, Offset(0f, y), Offset(size.width * value.toFloat(), y), size.height, StrokeCap.Round)
             }
-            Text(percentage(value), color = ink, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1,
+            Text(readingPercentage(value), color = ink, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1,
                 fontFamily = FontFamily.Monospace)
         }
     }
@@ -164,7 +165,7 @@ fun ReaderNavigation(
                 horizontalArrangement = Arrangement.Center, content = extra)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ReaderButton(Symbol.BACK, "Previous page", onPrevious, canPrevious)
-                Text(if (scrubbing == null && status.isNotBlank()) status else percentage(value.toDouble()),
+                Text(if (scrubbing == null && status.isNotBlank()) status else readingPercentage(scrubbing?.toDouble() ?: progress),
                     Modifier.widthIn(max = 115.dp).padding(end = 8.dp), style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Slider(value = value, onValueChange = { scrubbing = it },

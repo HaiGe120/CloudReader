@@ -1,6 +1,7 @@
 package io.github.haige120.cloudreader
 
 import android.content.Intent
+import io.github.haige120.cloudreader.ui.readingPercentage
 import android.net.Uri
 import android.os.Bundle
 import android.view.MotionEvent
@@ -84,7 +85,7 @@ class PdfReaderActivity : FragmentActivity() {
             book = resolved
             onSelection(null)
             chrome.setTitle(book.title)
-            if (totalPages == 0) chrome.setProgress("${(book.progress * 100).toInt().coerceIn(0, 100)}%")
+            if (totalPages == 0) chrome.setProgress(readingPercentage(book.progress))
             val file = (application as CloudReaderApp).library.fileFor(book)
             if (file == null) { chrome.showError("The local PDF file is missing."); return@launch }
             (application as CloudReaderApp).library.opened(book)

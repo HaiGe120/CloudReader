@@ -4,6 +4,7 @@
 
 - Use the panel icon next to Library to show or hide the navigation bar and Continue Reading independently. Android opens with both hidden. Windows and Linux keep both visible by default. Each device remembers its own layout.
 - The grid expands into the free space. Settings and a shortcut to resume the most recent book stay in the menu when their panels are hidden. Ask AI, Sync and Import stay available.
+- The compact reader and library now show the same whole percentage for a saved position.
 
 ## Android, Windows and Linux 1.2.6 preview — 2026-12-27
 

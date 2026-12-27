@@ -273,7 +273,7 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                             if (book.progress > 0) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.weight(1f).height(3.dp))
-                                    Text("${(book.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = muted)
+                                    Text(readingPercentage(book.progress), style = MaterialTheme.typography.labelSmall, color = muted)
                                 }
                             }
                         }
@@ -333,7 +333,7 @@ private fun FeaturedBook(book: BookRecord, cover: @Composable (BookRecord) -> Im
                     color = if (wide) Color.White else MaterialTheme.colorScheme.primary,
                     trackColor = if (wide) Color.White.copy(alpha = .22f) else MaterialTheme.colorScheme.surfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${book.format.uppercase()} · ${(book.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall,
+                    Text("${book.format.uppercase()} · ${readingPercentage(book.progress)}", style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.weight(1f))
                     TextButton(onClick = { onRename(book) }, contentPadding = PaddingValues(2.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = if (wide) Color.White else MaterialTheme.colorScheme.primary)) { Text("Rename") }

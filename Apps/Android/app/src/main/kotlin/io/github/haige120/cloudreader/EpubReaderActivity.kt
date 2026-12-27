@@ -7,7 +7,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.haige120.cloudreader.core.reader.EpubFormatting
 import io.github.haige120.cloudreader.data.toDomain
 import io.github.haige120.cloudreader.domain.BookRecord
-import kotlin.math.roundToInt
+import io.github.haige120.cloudreader.ui.readingPercentage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,7 +65,7 @@ class EpubReaderActivity : AppCompatActivity() {
                 })
                 chrome.setTitle(result.title)
                 chrome.bindFavorite(app, result)
-                chrome.setProgress("${(result.progress * 100).toInt().coerceIn(0, 100)}%")
+                chrome.setProgress(readingPercentage(result.progress))
                 app.library.opened(result)
                 val settings = EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
                     app.preferences.get(key)?.let { key to it }
@@ -137,7 +137,7 @@ class EpubReaderActivity : AppCompatActivity() {
     private fun checkpoint(locator: Locator) {
         val fraction = locator.locations.totalProgression ?: locator.locations.progression ?: book?.progress ?: 0.0
         if (!fraction.isFinite()) return
-        chrome.setProgress("${(fraction.coerceIn(0.0, 1.0) * 100).roundToInt()}%")
+        chrome.setProgress(readingPercentage(fraction))
         readerSession?.checkpoint(fraction, "readium:" + locator.toJSON())
     }
 

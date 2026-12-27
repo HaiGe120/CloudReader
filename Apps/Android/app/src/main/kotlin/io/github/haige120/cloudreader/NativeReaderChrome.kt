@@ -33,6 +33,7 @@ import androidx.core.view.doOnAttach
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import io.github.haige120.cloudreader.domain.BookRecord
+import io.github.haige120.cloudreader.ui.readingPercentage
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -106,7 +107,7 @@ internal class NativeReaderChrome(
             override fun onStartTrackingTouch(bar: SeekBar) { seeking = true }
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                 if (fromUser && !seeking) seekAction?.invoke(value.toDouble() / bar.max)
-                if (fromUser && seeking) this@NativeReaderChrome.progress.text = percent(value.toDouble() / bar.max)
+                if (fromUser && seeking) this@NativeReaderChrome.progress.text = readingPercentage(value.toDouble() / bar.max)
             }
             override fun onStopTrackingTouch(bar: SeekBar) {
                 seeking = false
@@ -124,7 +125,7 @@ internal class NativeReaderChrome(
     private var fraction = 0.0
     private var accent = 0xFF2E6352.toInt()
     private val compactLabel = TextView(activity).apply {
-        text = percent(0.0)
+        text = readingPercentage(0.0)
         textSize = 11f
         setSingleLine()
         fontFeatureSettings = "tnum"
@@ -149,7 +150,6 @@ internal class NativeReaderChrome(
         addView(compactLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
     }
 
-    private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
     /** Cap the floating elements at their reading width on tablets and in split screen. */
     private fun place(view: View, maxWidth: Int, inset: Int, gravity: Int, height: Int = WRAP_CONTENT) {
@@ -288,7 +288,7 @@ internal class NativeReaderChrome(
 
     private fun showFraction(value: Double) {
         fraction = value.takeIf(Double::isFinite)?.coerceIn(0.0, 1.0) ?: 0.0
-        compactLabel.text = percent(fraction)
+        compactLabel.text = readingPercentage(fraction)
         track.invalidate()
     }
 
