@@ -170,12 +170,16 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                         }
                     }
                     SwingPanel(factory = {
-                        ReaderSurface(overlay?.attach(reader.component) ?: reader.component,
+                        val surface = ReaderSurface(overlay?.attach(reader.component) ?: reader.component,
                             fixed || publication.chapters.size > 1, { header.value() }, { footer.value() })
+                        // On X11 a lightweight reader can be painted behind the Compose canvas.
+                        // A native peer keeps WebKit, selection and the progress strip together.
+                        if (System.getProperty("os.name") == "Linux") LinuxReaderPanel(surface) else surface
                     }, modifier = Modifier.fillMaxSize(), update = {
                         reader.appearance(resolved)
                         overlay?.theme(paper.luminance() < .179f)
-                        it.update(controls, Color.decode(resolved.paperColor()))
+                        val surface = if (it is LinuxReaderPanel) it.surface else it as ReaderSurface
+                        surface.update(controls, Color.decode(resolved.paperColor()))
                     }, background = paper)
                 }
             }
@@ -326,4 +330,9 @@ internal interface DesktopReaderHost : AutoCloseable {
     fun appearance(value: ReadingAppearance)
     fun selection(callback: (String, String) -> Unit)
     fun selectedText(callback: (String) -> Unit) = selection { text, _ -> callback(text) }
+}
+
+
+private class LinuxReaderPanel(val surface: ReaderSurface) : java.awt.Panel(java.awt.BorderLayout()) {
+    init { add(surface, java.awt.BorderLayout.CENTER) }
 }

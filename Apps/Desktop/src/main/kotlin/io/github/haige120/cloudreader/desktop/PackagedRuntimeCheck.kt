@@ -79,13 +79,11 @@ internal object PackagedRuntimeCheck {
             // Compose/Skiko runtime, rather than validating only reader engines.
             val repository=FileLibraryRepository(root.resolve("library")).apply{seedDemo()}
             val names=AtomicReference("")
-            val agent=AtomicReference<AgentConnection>()
             SwingUtilities.invokeAndWait{
                 host?.close();host=null;frame?.dispose()
                 val compose=androidx.compose.ui.awt.ComposePanel().apply{
                     setContent {
-                        CloudReaderDesktopApp(repository, SwingFilePicker(), root.resolve("library"),
-                            canControl = { frame?.availableForAgentControl() == true }, onAgentReady = agent::set)
+                        CloudReaderDesktopApp(repository, SwingFilePicker(), root.resolve("library"))
                     }
                 }
                 frame=JFrame("CloudReader isolated packaged-library check").apply{add(compose);setSize(1100,800);isVisible=true}
@@ -120,33 +118,57 @@ internal object PackagedRuntimeCheck {
             // Only the temporary demo library is connected to the CI client's one-use loopback port.
             val agentChecked = System.getenv("CLOUDREADER_CHECK_MCP_TOKEN")?.let { token ->
                 val port = System.getenv("CLOUDREADER_CHECK_MCP_PORT").toInt()
-                val connection = checkNotNull(agent.get())
-                SwingUtilities.invokeAndWait { connection.connect("ws://127.0.0.1:$port/reader", token, true) }
-                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(40)
+                val readyAgent = java.util.concurrent.CompletableFuture<AgentConnection>()
+                lateinit var window: androidx.compose.ui.awt.ComposeWindow
+                SwingUtilities.invokeAndWait {
+                    frame!!.isVisible = false
+                    window = androidx.compose.ui.awt.ComposeWindow().apply {
+                        title = "CloudReader isolated agent check"
+                        bounds = frame!!.bounds
+                        setContent {
+                            CloudReaderDesktopApp(repository, SwingFilePicker(), root.resolve("library"),
+                                canControl = this@apply::availableForAgentControl,
+                                onAgentReady = { readyAgent.complete(it) })
+                        }
+                        isVisible = true
+                        toFront()
+                    }
+                }
                 try {
+                    val connection = readyAgent.get(25, TimeUnit.SECONDS)
+                    SwingUtilities.invokeAndWait { connection.connect("ws://127.0.0.1:$port/reader", token, true) }
+                    val robot = if (System.getenv("CI") == "true") java.awt.Robot() else null
+                    val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(40)
+                    var forward = false
                     var restored = false
+                    var visible = false
                     while (System.nanoTime() < until) {
                         val book = repository.books().single()
-                        // The last native WebKit host must have rendered and saved a fresh anchor.
-                        restored = book.lastOpenedAt != null && book.progress in 0.17..0.23 &&
-                            repository.positionGeneration(book.id) >= 2L && book.localLocation?.startsWith("txt:") == true
-                        if (restored && connection.state.value == AgentState.DISCONNECTED) break
+                        val anchored = book.lastOpenedAt != null && book.localLocation?.startsWith("txt:") == true
+                        val generation = repository.positionGeneration(book.id)
+                        if (robot != null && !forward && generation == 1L && anchored && book.progress in 0.77..0.83) {
+                            forward = captureReader(window, robot, output.resolve("packaged-agent-reader-forward.png"))
+                        }
+                        restored = anchored && generation >= 2L && book.progress in 0.17..0.23
+                        if (restored && connection.state.value == AgentState.DISCONNECTED) {
+                            visible = robot == null || captureReader(window, robot, output.resolve("packaged-agent-reader.png"))
+                            if (visible) break
+                        }
                         Thread.sleep(100)
                     }
                     check(restored && connection.state.value == AgentState.DISCONNECTED) {
                         "The packaged reader did not restore the requested demo position."
                     }
+                    check(robot == null || forward) { "The requested forward position did not display text." }
+                    check(visible) { "The packaged reader did not display text after restoring the demo position." }
                     check(FileLibraryRepository(root.resolve("library")).books().single().progress in 0.17..0.23)
-                    if (System.getenv("CI") == "true") {
-                        val bounds = AtomicReference<java.awt.Rectangle>()
-                        SwingUtilities.invokeAndWait { bounds.set(frame!!.bounds) }
-                        val robot = java.awt.Robot()
-                        robot.waitForIdle()
-                        javax.imageio.ImageIO.write(robot.createScreenCapture(bounds.get()), "png", output.resolve("packaged-agent-reader.png").toFile())
-                    }
                     true
                 } finally {
-                    SwingUtilities.invokeAndWait { connection.disconnect() }
+                    SwingUtilities.invokeAndWait {
+                        readyAgent.getNow(null)?.disconnect()
+                        window.dispose()
+                        frame!!.isVisible = true
+                    }
                 }
             } ?: false
             // Render the real settings screen in both palettes, not a mockup or a color-only test.
@@ -178,6 +200,27 @@ internal object PackagedRuntimeCheck {
             SwingUtilities.invokeAndWait{host?.close();frame?.dispose()}
             root.toFile().deleteRecursively()
         }
+    }
+
+    // Sample the actual display on disposable CI desktops only. The middle of the
+    // page must contain ink and paper, independent of the progress bar or window frame.
+    private fun captureReader(frame: JFrame, robot: java.awt.Robot, output: Path): Boolean {
+        val bounds = AtomicReference<java.awt.Rectangle>()
+        SwingUtilities.invokeAndWait { bounds.set(frame.bounds) }
+        robot.waitForIdle()
+        val image = robot.createScreenCapture(bounds.get())
+        var ink = 0
+        var paper = 0
+        for (y in image.height / 5 until image.height * 4 / 5 step 3) {
+            for (x in image.width / 5 until image.width * 4 / 5 step 3) {
+                val green = image.getRGB(x, y) ushr 8 and 255
+                if (green < 96) ink++
+                if (green > 192) paper++
+            }
+        }
+        val visible = ink >= 100 && paper >= 100
+        if (visible || !Files.exists(output)) javax.imageio.ImageIO.write(image, "png", output.toFile())
+        return visible
     }
 
     private fun accessibleText(accessible:javax.accessibility.Accessible):String{
