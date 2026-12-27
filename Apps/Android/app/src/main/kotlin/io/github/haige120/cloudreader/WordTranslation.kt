@@ -11,6 +11,11 @@ import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -149,7 +154,7 @@ private class SelectionTranslation(
 
     fun select(word: String?, rect: Rect?, manual: Boolean) {
         if (!manual && choosingLanguage) return
-        if (!manual && this.manual && (word == null || selected == word)) return
+        if (!manual && this.manual && (word == null || (selected == word && (bounds == null || rect == bounds)))) return
         if (word == selected && !manual) {
             if (rect != bounds) {
                 bounds = rect?.let(::Rect)
@@ -173,7 +178,11 @@ private class SelectionTranslation(
             card = view
             view.setContent {
                 CloudReaderTheme {
-                    TranslationCard(activity, word, stored, ::dismiss, onPicker = { choosingLanguage = it }, onTarget = { id ->
+                    TranslationCard(activity, word, stored, ::dismiss, onResultPress = {
+                        // Taking focus to select the translation ends the source TextView action
+                        // mode. Keep this card open just like an explicit Translate action.
+                        this@SelectionTranslation.manual = true
+                    }, onPicker = { choosingLanguage = it }, onTarget = { id ->
                         activity.lifecycleScope.launch { prefs.set(WordTranslation.TARGET, id) }
                     })
                 }
@@ -222,6 +231,7 @@ private fun TranslationCard(
     word: String,
     initial: String?,
     dismiss: () -> Unit,
+    onResultPress: () -> Unit,
     onPicker: (Boolean) -> Unit,
     onTarget: (String) -> Unit,
 ) {
@@ -265,7 +275,14 @@ private fun TranslationCard(
                     result != null -> {
                         val translation = result.orEmpty()
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(translation, Modifier.weight(1f), fontSize = 20.sp)
+                            SelectionContainer(Modifier.weight(1f).pointerInput(translation) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    onResultPress()
+                                }
+                            }) {
+                                Text(translation, fontSize = 20.sp)
+                            }
                             TextButton(
                                 onClick = {
                                     activity.getSystemService(ClipboardManager::class.java)

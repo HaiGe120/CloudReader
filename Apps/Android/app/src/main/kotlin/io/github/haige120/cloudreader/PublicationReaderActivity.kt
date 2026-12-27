@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.*
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -49,6 +50,7 @@ class PublicationReaderActivity:FragmentActivity(){
     private var currentComicPage: Int? = null
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
+        enableEdgeToEdge()
         restoredComicPage=state?.getInt("reader.comic",-1)?.takeIf{it>=0}
         val restoredReflow=state?.getString("reader.reflow")
         val id=intent.getStringExtra("book_id")?:run{finish();return}

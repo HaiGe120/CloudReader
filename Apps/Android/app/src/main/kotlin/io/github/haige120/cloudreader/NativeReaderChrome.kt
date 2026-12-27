@@ -412,7 +412,8 @@ internal class NativeReaderChrome(
                     setTextColor(ColorUtils.setAlphaComponent(foregroundColor, 170))
                     setPadding(0, dp(6), 0, 0)
                     accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-                })
+                    gravity = Gravity.CENTER
+                }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
                 alpha = 0f
             }
             root.addView(indicator, 1, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))

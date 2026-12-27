@@ -6,6 +6,7 @@
 - Books open in scrolling mode by default. Existing layout choices are preserved. The System theme follows the app appearance and the paper colors are closer to iOS.
 - Show navigation without resizing the page. Tap the slim progress strip to bring up the title, reading actions and position slider.
 - Plain text opens with the title above the first paragraph. The original file and stored character offsets stay intact. Opening a chapter at the start no longer jumps past a leading title on desktop.
+- On Android, long-press the translated text to select it. PDF word highlights now follow the text on centered pages when the reader needs on-device recognition.
 - Android EPUB shows an opening indicator for slower loads and provides chapter navigation beside the table of contents.
 
 [Download the three-platform preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.6-unified-preview).

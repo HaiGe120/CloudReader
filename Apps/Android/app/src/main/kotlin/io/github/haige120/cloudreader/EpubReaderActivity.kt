@@ -52,7 +52,7 @@ class EpubReaderActivity : AppCompatActivity() {
         chrome.beginOpening()
         // Offer Back on slow opens without flashing a toolbar over the initial page.
         val reveal = lifecycleScope.launch {
-            kotlinx.coroutines.delay(400)
+            kotlinx.coroutines.delay(3_000)
             if (readerHost == null) chrome.setControlsVisible(true)
         }
         lifecycleScope.launch {

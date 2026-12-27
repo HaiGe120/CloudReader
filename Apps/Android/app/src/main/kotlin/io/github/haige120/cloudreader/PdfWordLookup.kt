@@ -35,6 +35,7 @@ internal fun needsPdfWordLookup() = SdkExtensions.getExtensionVersion(Build.VERS
 @OptIn(ExperimentalPdfApi::class)
 internal class PdfWordLookup(private val activity: ComponentActivity, private val viewer: PdfView) {
     private val slop = ViewConfiguration.get(activity).scaledTouchSlop
+    private val window = activity.window.decorView
     private val highlight = ColorDrawable(0x553B82F6)
     private var lookup: Job? = null
     private var downX = 0f
@@ -62,8 +63,11 @@ internal class PdfWordLookup(private val activity: ComponentActivity, private va
                     val end = viewer.pdfToViewPoint(PdfPoint(pressed.pageNum, hit.bounds.right, hit.bounds.bottom)) ?: return@launch
                     val bounds = RectF(start.x, start.y, end.x, end.y)
                     val anchor = viewer.readerSelectionAnchor(bounds) ?: return@launch
-                    highlight.bounds = Rect().also(bounds::roundOut)
-                    viewer.overlay.add(highlight)
+                    // The PDF view scrolls its own overlay, including negative scroll offsets for
+                    // centered pages. Draw in the window using the same screen rect as the card.
+                    val origin = IntArray(2).also(window::getLocationOnScreen)
+                    highlight.bounds = Rect(anchor).apply { offset(-origin[0], -origin[1]) }
+                    window.overlay.add(highlight)
                     WordTranslation.selectionChanged(activity, hit.word, anchor)
                 }
             }
@@ -98,7 +102,7 @@ internal class PdfWordLookup(private val activity: ComponentActivity, private va
         lookup = null
         held = false
         point = null
-        viewer.overlay.remove(highlight)
+        window.overlay.remove(highlight)
         WordTranslation.selectionChanged(activity, "")
     }
 }
