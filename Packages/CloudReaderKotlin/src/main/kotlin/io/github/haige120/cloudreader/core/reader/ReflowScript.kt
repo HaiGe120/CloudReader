@@ -24,10 +24,30 @@ object ReflowScript {
  // A resize callback arrives after the browser has already rewrapped the text.
  // Keep the passage that was reported before that resize until the reader moves.
  let passage=null, restoredY=null;
- const currentPassage=()=>{if(passage===null)passage=textAnchor();return passage;};
+ const currentPassage=()=>{
+    if(passage===null)passage=(mode==='SCROLL'?scrollY:scrollX)===0?0:textAnchor();
+    return passage;
+ };
+ // Older locations may point just past pretty-printed markup. A leading run of
+ // whitespace is still the chapter start, unless it contains visible artwork.
+ const beginsChapter=offset=>{
+    if(offset===0)return true;
+    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT);
+    let node;
+    while(node=walker.nextNode()){
+        if(node.nodeType===Node.ELEMENT_NODE){
+            if(node.matches('img,svg,video,canvas,hr,br'))return false;
+        }else{
+            if(node.data.slice(0,offset).trim())return false;
+            offset-=node.length;
+            if(offset<=0)return true;
+        }
+    }
+    return false;
+ };
  const restoreAnchor=offset=>{passage=offset;
     // A zero anchor includes the chapter heading, cover, or generated title above the first text node.
-    if(offset===0){scrollTo(0,0);restoredY=mode==='SCROLL'?0:null;report();return;}
+    if(beginsChapter(offset)){passage=0;scrollTo(0,0);restoredY=mode==='SCROLL'?0:null;report();return;}
     const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(offset<node.length){const range=document.createRange();range.setStart(node,offset);range.setEnd(node,Math.min(node.length,offset+1));const rect=range.getBoundingClientRect();if(mode==='SCROLL'){scrollTo(0,scrollY+rect.top);restoredY=scrollY;}else scrollTo(Math.floor((scrollX+rect.left)/stride)*stride,0);report();return;}offset-=node.length;}report();};
  let timer;
  const report=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(pendingRestore||innerWidth<=0||innerHeight<=0)return;const pages=mode==='SCROLL'?Math.max(1,Math.ceil(scrollElement().scrollHeight/innerHeight)):Math.max(1,Math.ceil((scrollElement().scrollWidth+gap)/stride));const physical=mode==='SCROLL'?Math.floor(scrollY/innerHeight)+1:Math.round(scrollX/stride)*columns+1;nativeReader.location(Math.max(0,Math.min(1,progress())),physical,mode==='SCROLL'?pages:pages*columns,currentPassage());},150);};

@@ -60,6 +60,15 @@ class SharedReflowTest {
                     if(!restored)Thread.sleep(50)
                 }
                 assertTrue("A stale reflow callback must not reset the restored passage",restored)
+                // A legacy FB2 location may include the indentation before its first heading.
+                // Restoring it must keep the heading margin and the zero progress position.
+                evaluate("window.reportedAnchor=null;reader.configure(20,'serif','#ffffff','#000000','SCROLL');" +
+                    "reader.restoreSource(document.body.textContent.indexOf('Shared chapter'))")
+                val openingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (System.nanoTime() < openingDeadline && evaluate("window.reportedAnchor===null") == "true") {
+                    Thread.sleep(50)
+                }
+                assertEquals("true", evaluate("window.reportedAnchor===0 && scrollY===0"))
                 scenario.onActivity{web.destroy()}
             }
         } finally { root.deleteRecursively() }
