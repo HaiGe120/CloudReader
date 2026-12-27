@@ -605,6 +605,21 @@ internal class SelectableBookText @JvmOverloads constructor(
     private var lastWord: String? = null
     private var lastAnchor: Rect? = null
 
+    override fun performLongClick(): Boolean {
+        // Android 12's Editor starts a drag on a second hold inside an existing
+        // selection. A selected line break produces a zero-width drag shadow and
+        // crashes View.startDragAndDrop. Collapse only invisible selections so
+        // the new hold follows the normal native word-selection path.
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        val passage = text as? android.text.Spannable
+        if (passage != null && start >= 0 && end in (start + 1)..passage.length &&
+            (start until end).all { passage[it].isWhitespace() || passage[it].category == CharCategory.FORMAT }) {
+            android.text.Selection.setSelection(passage, start)
+        }
+        return super.performLongClick()
+    }
+
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
         if (!isAttachedToWindow) return

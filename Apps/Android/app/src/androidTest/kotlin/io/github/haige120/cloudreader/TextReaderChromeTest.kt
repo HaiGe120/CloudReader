@@ -73,6 +73,39 @@ class TextReaderChromeTest {
         }
     }
 
+    @Test fun repeatingLongPressOnBlankParagraphKeepsWordSelectionWorking() {
+        val content = "first\n\nriver"
+        lateinit var page: SelectableBookText
+        compose.setContent {
+            androidx.compose.ui.viewinterop.AndroidView(factory = { context ->
+                SelectableBookText(context).apply {
+                    page = this
+                    setTextIsSelectable(true)
+                    text = content
+                    textSize = 24f
+                    setPadding(16, 260, 16, 64)
+                }
+            })
+        }
+        val blank = CoordinatesProvider { view ->
+            val origin = IntArray(2).also(view::getLocationOnScreen)
+            val lines = requireNotNull(page.layout)
+            floatArrayOf(origin[0] + view.width / 2f, origin[1] + page.totalPaddingTop +
+                (lines.getLineTop(1) + lines.getLineBottom(1)) / 2f)
+        }
+        val hold = GeneralClickAction(Tap.LONG, blank, Press.FINGER)
+        onView(withText(content)).perform(hold)
+        compose.runOnIdle {
+            // Android versions differ in whether the first gesture highlights a newline.
+            android.text.Selection.setSelection(page.text as android.text.Spannable, 6, 7)
+        }
+        onView(withText(content)).perform(hold)
+        compose.runOnIdle {
+            android.text.Selection.setSelection(page.text as android.text.Spannable, 7, 12)
+            assertEquals("river", page.text.subSequence(page.selectionStart, page.selectionEnd).toString())
+        }
+    }
+
     @Test fun favoritesAndPageTurnsAreAvailableInTheScrollingReader() {
         val favorite = mutableStateOf(false)
         val progress = mutableStateOf(0.0)
