@@ -342,10 +342,7 @@ class CloudPdfFragment : PdfViewerFragment() {
     }
 
     private fun createReaderSession(app: CloudReaderApp) {
-        readerSession = ReaderSession(bookID, app.applicationScope, ReaderProgressWriter { id, progress, location ->
-            val current = app.database.libraryDao().book(id)?.toDomain() ?: return@ReaderProgressWriter
-            app.library.progress(current, progress, location)
-        })
+        readerSession = app.sessions.create(bookID)
     }
 
     @OptIn(ExperimentalPdfApi::class)

@@ -59,10 +59,7 @@ class EpubReaderActivity : AppCompatActivity() {
             runCatching {
                 val result = app.database.libraryDao().book(bookId)?.toDomain() ?: error("Book not found.")
                 book = result
-                readerSession = ReaderSession(result.id, app.applicationScope, ReaderProgressWriter { id, progress, location ->
-                    val current = app.database.libraryDao().book(id)?.toDomain() ?: return@ReaderProgressWriter
-                    app.library.progress(current, progress, location)
-                })
+                readerSession = app.sessions.create(result.id)
                 chrome.setTitle(result.title)
                 chrome.bindFavorite(app, result)
                 chrome.setProgress(readingPercentage(result.progress))

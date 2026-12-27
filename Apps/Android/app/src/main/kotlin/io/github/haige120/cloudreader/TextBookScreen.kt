@@ -115,10 +115,7 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
     val layoutSetting by app.preferences.observe("reader.layout", "scroll").collectAsState(initial = "scroll")
     val fontSize = fontSizeSetting.toFloatOrNull()?.coerceIn(14f, 38f) ?: 20f
     val readerSession = remember(book.id) {
-        ReaderSession(book.id, app.applicationScope, ReaderProgressWriter { id, progress, location ->
-            val current = app.database.libraryDao().book(id)?.toDomain() ?: return@ReaderProgressWriter
-            app.library.progress(current, progress, location)
-        })
+        app.sessions.create(book.id)
     }
     fun flushProgress() { app.applicationScope.launch { readerSession.flush() } }
     var currentProgress by rememberSaveable(book.id) { mutableStateOf(book.progress) }

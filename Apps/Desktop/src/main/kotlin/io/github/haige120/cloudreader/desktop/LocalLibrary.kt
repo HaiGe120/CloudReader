@@ -1,5 +1,6 @@
 package io.github.haige120.cloudreader.desktop
 
+import io.github.haige120.cloudreader.core.application.nextBookRevision
 import io.github.haige120.cloudreader.core.contract.SyncCodec
 import io.github.haige120.cloudreader.core.contract.SyncManifest
 import io.github.haige120.cloudreader.core.contract.SyncedBook
@@ -15,6 +16,8 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
     private val metadataDir = root.resolve("metadata")
     private val contentDir = root.resolve("content")
     private val stateFile = root.resolve("portable-state.json")
+    // A move retires queued saves from the previous native view, even when the book ID is unchanged.
+    private val positionGenerations = mutableMapOf<String, Long>()
     private var state: SyncManifest
     init {
         Files.createDirectories(metadataDir); Files.createDirectories(contentDir)
@@ -65,26 +68,40 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
         }
         val offset = textOffset.coerceIn(0, length)
         return current.copy(textOffset = offset, progress = if (length == 0) 0.0 else offset.toDouble() / length,
-            localLocation = "txt:$offset", modifiedAt = nowFoundationSeconds()).also(::writeMetadata)
+            localLocation = "txt:$offset", modifiedAt = nextBookRevision(current.modifiedAt, nowFoundationSeconds())).also(::writeMetadata)
     }
-    @Synchronized fun savePosition(id: BookId, progress: Double, location: String): BookRecord? {
+    @Synchronized internal fun positionGeneration(id: BookId): Long =
+        positionGenerations[canonicalUUID(id.value)] ?: 0L
+
+    @Synchronized internal fun moveIfCurrent(id: BookId, fraction: Double, revision: String): BookRecord? {
+        require(fraction in 0.0..1.0)
+        val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
+        if (current.modifiedAt.toString() != revision) return null
+        val moved = current.copy(progress = fraction, textOffset = 0, localLocation = null,
+            modifiedAt = nextBookRevision(current.modifiedAt, nowFoundationSeconds()))
+        writeMetadata(moved)
+        positionGenerations[canonicalUUID(id.value)] = positionGeneration(id) + 1
+        return moved
+    }
+    @Synchronized fun savePosition(id: BookId, progress: Double, location: String, generation: Long? = null): BookRecord? {
+        if (generation != null && generation != positionGeneration(id)) return null
         require(progress.isFinite())
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
         return current.copy(progress = progress.coerceIn(0.0, 1.0), localLocation = location,
             textOffset = location.removePrefix("txt:").toIntOrNull() ?: current.textOffset,
-            modifiedAt = nowFoundationSeconds()).also(::writeMetadata)
+            modifiedAt = nextBookRevision(current.modifiedAt, nowFoundationSeconds())).also(::writeMetadata)
     }
     @Synchronized fun opened(id: BookId): BookRecord? {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
         val now = nowFoundationSeconds()
-        return current.copy(lastOpenedAt = now, modifiedAt = now).also(::writeMetadata)
+        return current.copy(lastOpenedAt = now, modifiedAt = nextBookRevision(current.modifiedAt, now)).also(::writeMetadata)
     }
     @Synchronized fun rename(id: BookId, title: String): Boolean {
         val name = title.trim()
         if (name.isEmpty()) return false
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return false
         if (current.title != name) {
-            val revision = io.github.haige120.cloudreader.core.application.nextBookRevision(current.modifiedAt, nowFoundationSeconds())
+            val revision = nextBookRevision(current.modifiedAt, nowFoundationSeconds())
             writeMetadata(current.copy(title = name, modifiedAt = revision))
         }
         return true
@@ -92,7 +109,7 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
 
     @Synchronized override fun setFavorite(id: BookId, favorite: Boolean): BookRecord? {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
-        return current.copy(isFavorite = favorite, modifiedAt = nowFoundationSeconds()).also(::writeMetadata)
+        return current.copy(isFavorite = favorite, modifiedAt = nextBookRevision(current.modifiedAt, nowFoundationSeconds())).also(::writeMetadata)
     }
     @Synchronized fun remove(id: BookId) {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return

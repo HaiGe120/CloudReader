@@ -151,15 +151,24 @@ class DesktopSync(private val library: FileLibraryRepository, private val recove
                             downloaded[item.book.id] = bytes
                         }
                     }
-                    // Re-read after suspended I/O so local progress/favorite/chat edits are retained.
-                    val latest = ManifestMerger.merge(library.manifest(), result.manifest).manifest
-                    for (item in latest.books) {
+                    for (item in result.manifest.books) {
                         if (remote.books.none { it.book.id == item.book.id && it.sha256 == item.sha256 }) {
                             val bytes = downloaded[item.book.id] ?: Files.newInputStream(library.content(item.book.id)).use { boundedBytes(it,256*1024*1024) }
                             store.write(SyncCodec.bookObjectName(item.book), bytes)
                         }
                     }
-                    library.installManifest(latest, downloaded)
+                    // Re-read after *all* content transfers. Hold the repository lock through
+                    // installation so no confirmed move can be overwritten between these steps.
+                    val transferred = result.manifest.books.associate { SyncCodec.bookObjectName(it.book) to it.sha256 }
+                    val latest = synchronized(library) {
+                        val merged = ManifestMerger.merge(library.manifest(), result.manifest).manifest
+                        // A concurrent import needs a fresh transfer before its metadata can go live.
+                        check(merged.books.all { transferred[SyncCodec.bookObjectName(it.book)] == it.sha256 }) {
+                            "Library contents changed during transfer. Sync again."
+                        }
+                        library.installManifest(merged, downloaded)
+                        merged
+                    }
                     store.write("manifest.json", SyncCodec.manifestToBytes(latest))
                     failures.remove(label)
                 } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }

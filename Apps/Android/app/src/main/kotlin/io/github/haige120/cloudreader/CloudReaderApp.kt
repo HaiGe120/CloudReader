@@ -21,6 +21,7 @@ import io.github.haige120.cloudreader.sync.afterInitialDistinct
 
 class CloudReaderApp : Application() {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val sessions by lazy { ReaderSessions(applicationScope, database.libraryDao()) }
     val database by lazy { CloudReaderDatabase.get(this) }
     val library by lazy { LibraryRepository(this, database.libraryDao()) }
     val preferences by lazy { CloudReaderPreferences(this) }

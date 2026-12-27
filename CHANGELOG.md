@@ -1,5 +1,11 @@
 # Changelog
 
+## Android, Windows and Linux 1.2.8 preview — 2026-12-27
+
+- Android now drops old reader locations when sync changes the saved position or replaces a book. Changes to a title or favorite preserve the exact position in an unchanged book.
+- Pair OpenClaw or another MCP client with CloudReader from Settings. By default, a paired agent can see titles and progress. Enable control to open a book or change the saved percentage. The app rejects edits based on stale information.
+- The MCP companion runs separately on the agent host. Disconnect from Settings to end the session.
+
 ## Android, Windows and Linux 1.2.7 preview — 2026-12-27
 
 - Use the panel icon next to Library to show or hide the navigation bar and Continue Reading independently. Android opens with both hidden. Windows and Linux keep both visible by default. Each device remembers its own layout.

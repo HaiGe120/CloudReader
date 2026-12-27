@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.haige120.cloudreader.core.agent.AgentConnection
 import io.github.haige120.cloudreader.core.application.matchesReaderBook
 import io.github.haige120.cloudreader.core.application.AppDestination
 import io.github.haige120.cloudreader.core.model.ChatRecord
@@ -54,7 +55,8 @@ class SwingFilePicker : FilePicker {
 @Composable
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePicker, root:Path, externalImports:Pair<Long,List<Path>>? = null,
-    initialDestination:AppDestination=AppDestination.LIBRARY, darkTheme:Boolean?=null) {
+    initialDestination:AppDestination=AppDestination.LIBRARY, darkTheme:Boolean?=null,
+    canControl: () -> Boolean = { false }, onAgentReady: ((AgentConnection) -> Unit)? = null) {
     val scope=rememberCoroutineScope()
     val settings=remember{DesktopSettings(root.resolve("settings.properties"))}
     val secrets=remember{DesktopSecrets(root,settings)}
@@ -113,6 +115,17 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
         } catch (failure: Exception) {
             snackbar.showSnackbar(failure.message ?: "The operation failed.")
         }
+    }
+    val windowAvailable by rememberUpdatedState(canControl)
+    val agent = remember(repository, scope) {
+        AgentConnection(scope, DesktopAgentLibrary(repository, { selected }, { selected = it }, { windowAvailable() }) {
+            refresh()
+            changes.tryEmit(Unit)
+        })
+    }
+    DisposableEffect(agent) {
+        onAgentReady?.invoke(agent)
+        onDispose { agent.disconnect() }
     }
     fun open(book:BookRecord){selected=book;task{repository.opened(book.id)}}
     fun ask(book: BookRecord?, selection: String?, surrounding: String? = null) {
@@ -179,10 +192,13 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
     CloudReaderTheme(darkTheme = appDark) {
         val reader=selected
         if(reader!=null){
-            DesktopReader(reader,root.resolve("reader-cache"),settings,secrets,appDark,onClose={selected=null;refresh()},
-                onFavorite={ favorite -> task { repository.setFavorite(reader.id, favorite) } },
-                onPosition={fraction,location->task{repository.savePosition(reader.id,fraction,location)}},
-                onAsk={text,surrounding->selected=null;ask(reader,text,surrounding)})
+            key(reader.id, reader.modifiedAt) {
+                val generation = remember { repository.positionGeneration(reader.id) }
+                DesktopReader(reader,root.resolve("reader-cache"),settings,secrets,appDark,onClose={selected=null;refresh()},
+                    onFavorite={ favorite -> task { repository.setFavorite(reader.id, favorite) } },
+                    onPosition={fraction,location->task{repository.savePosition(reader.id,fraction,location,generation)}},
+                    onAsk={text,surrounding->selected=null;ask(reader,text,surrounding)})
+            }
         }else CloudReaderShell(destination, { destination = it }, snackbar, layout = libraryLayout,
             onLayoutChange = { next ->
                 scope.launch {
@@ -282,7 +298,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                     })
 
             }
-            AppDestination.SETTINGS->DesktopSettingsScreen(settings,secrets,oauthBusy,onConnect={provider,updates,passwords,result->
+            AppDestination.SETTINGS->DesktopSettingsScreen(settings,secrets,agent,oauthBusy,onConnect={provider,updates,passwords,result->
                 if(!oauthBusy){oauthBusy=true;scope.launch{
                     try{
                         withContext(Dispatchers.IO){
@@ -331,7 +347,7 @@ internal fun saveDesktopSettings(settings:DesktopSettings,secrets:DesktopSecrets
 }
 
 @Composable
-internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecrets,busy:Boolean=false,
+internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecrets,agent:AgentConnection,busy:Boolean=false,
     onConnect:(String,Map<String,String>,Map<String,String>,(Boolean,String)->Unit)->Unit,
     onSave:(Map<String,String>,Map<String,String>,(Boolean,String)->Unit)->Unit){
     val fields=listOf(TRANSLATE_WORDS,TRANSLATION_LANGUAGE,"ai.localMode","ai.localModel","ai.localPort","app.appearance","ai.webSearch","folder.path","folder.enabled","webdav.url","webdav.user","webdav.enabled","ai.name","ai.protocol","ai.model","ai.endpoint",
@@ -366,6 +382,7 @@ internal fun DesktopSettingsScreen(settings:DesktopSettings,secrets:DesktopSecre
             }
         }
         DesktopTranslationSettings(values, ::edit)
+        AgentSettings(agent)
         Text("Sync destinations",fontFamily=FontFamily.Serif,fontSize=22.sp)
         Text("Connect Google Drive, choose your account and allow backup access. No client ID or secret is needed for the standard connection.",color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(useCustomGoogle){

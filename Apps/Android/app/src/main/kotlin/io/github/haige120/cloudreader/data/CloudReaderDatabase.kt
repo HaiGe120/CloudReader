@@ -10,6 +10,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
+import io.github.haige120.cloudreader.core.application.nextBookRevision
 import io.github.haige120.cloudreader.domain.ChatMessage
 import io.github.haige120.cloudreader.domain.ConversationJsonAdapter
 import io.github.haige120.cloudreader.domain.nowFoundationSeconds
@@ -27,8 +28,11 @@ interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putBook(book: BookRow)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putBooks(books: List<BookRow>)
     @Query("DELETE FROM books WHERE id = :id") suspend fun removeBook(id: String)
-    @Query("UPDATE books SET lastOpenedAt = :openedAt, modifiedAt = :openedAt WHERE id = :id")
-    suspend fun updateOpened(id: String, openedAt: Double): Int
+    @Transaction
+    suspend fun updateOpened(id: String, openedAt: Double) {
+        val current = book(id) ?: return
+        putBook(current.copy(lastOpenedAt = openedAt, modifiedAt = nextBookRevision(current.modifiedAt, openedAt)))
+    }
     @Query("UPDATE books SET progress = :progress, localLocation = :localLocation, modifiedAt = :modifiedAt WHERE id = :id")
     suspend fun updateProgressFields(id: String, progress: Double, localLocation: String?, modifiedAt: Double): Int
     @Query("UPDATE books SET isBookmarked = CASE WHEN isBookmarked = 0 THEN 1 ELSE 0 END, modifiedAt = :modifiedAt WHERE id = :id")
@@ -43,7 +47,7 @@ interface LibraryDao {
         if (name.isEmpty()) return false
         val current = book(id) ?: return false
         if (current.title != name) {
-            val revision = io.github.haige120.cloudreader.core.application.nextBookRevision(current.modifiedAt, now)
+            val revision = nextBookRevision(current.modifiedAt, now)
             putBook(current.copy(title = name, modifiedAt = revision))
         }
         return true
@@ -53,7 +57,17 @@ interface LibraryDao {
     suspend fun setProgressIfNeeded(id: String, progress: Double, localLocation: String?, modifiedAt: Double): Boolean {
         val current = book(id) ?: return false
         if (kotlin.math.abs(progress - current.progress) < 0.01 && localLocation == current.localLocation) return false
-        return updateProgressFields(id, progress, localLocation, modifiedAt) > 0
+        return updateProgressFields(id, progress, localLocation, nextBookRevision(current.modifiedAt, modifiedAt)) > 0
+    }
+
+    @Transaction
+    suspend fun moveIfCurrent(id: String, fraction: Double, revision: String, now: Double): BookRow? {
+        require(fraction in 0.0..1.0)
+        val current = book(id) ?: return null
+        if (current.modifiedAt.toString() != revision) return null
+        val next = nextBookRevision(current.modifiedAt, now)
+        if (updateProgressFields(id, fraction, null, next) != 1) return null
+        return current.copy(progress = fraction, localLocation = null, modifiedAt = next)
     }
 
     @Transaction

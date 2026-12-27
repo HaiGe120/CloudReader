@@ -1,6 +1,8 @@
 package io.github.haige120.cloudreader.desktop
 
 import io.github.haige120.cloudreader.core.reader.*
+import io.github.haige120.cloudreader.core.agent.AgentConnection
+import io.github.haige120.cloudreader.core.agent.AgentState
 import io.github.haige120.cloudreader.core.application.AppDestination
 import java.nio.file.Files
 import java.nio.file.Path
@@ -77,10 +79,14 @@ internal object PackagedRuntimeCheck {
             // Compose/Skiko runtime, rather than validating only reader engines.
             val repository=FileLibraryRepository(root.resolve("library")).apply{seedDemo()}
             val names=AtomicReference("")
+            val agent=AtomicReference<AgentConnection>()
             SwingUtilities.invokeAndWait{
                 host?.close();host=null;frame?.dispose()
                 val compose=androidx.compose.ui.awt.ComposePanel().apply{
-                    setContent{CloudReaderDesktopApp(repository,SwingFilePicker(),root.resolve("library"))}
+                    setContent {
+                        CloudReaderDesktopApp(repository, SwingFilePicker(), root.resolve("library"),
+                            canControl = { frame?.availableForAgentControl() == true }, onAgentReady = agent::set)
+                    }
                 }
                 frame=JFrame("CloudReader isolated packaged-library check").apply{add(compose);setSize(1100,800);isVisible=true}
             }
@@ -111,6 +117,38 @@ internal object PackagedRuntimeCheck {
                 val robot=java.awt.Robot();robot.waitForIdle();Thread.sleep(250)
                 javax.imageio.ImageIO.write(robot.createScreenCapture(bounds.get()),"png",output.resolve("packaged-library.png").toFile())
             }
+            // Only the temporary demo library is connected to the CI client's one-use loopback port.
+            val agentChecked = System.getenv("CLOUDREADER_CHECK_MCP_TOKEN")?.let { token ->
+                val port = System.getenv("CLOUDREADER_CHECK_MCP_PORT").toInt()
+                val connection = checkNotNull(agent.get())
+                SwingUtilities.invokeAndWait { connection.connect("ws://127.0.0.1:$port/reader", token, true) }
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(40)
+                try {
+                    var restored = false
+                    while (System.nanoTime() < until) {
+                        val book = repository.books().single()
+                        // The last native WebKit host must have rendered and saved a fresh anchor.
+                        restored = book.lastOpenedAt != null && book.progress in 0.17..0.23 &&
+                            repository.positionGeneration(book.id) >= 2L && book.localLocation?.startsWith("txt:") == true
+                        if (restored && connection.state.value == AgentState.DISCONNECTED) break
+                        Thread.sleep(100)
+                    }
+                    check(restored && connection.state.value == AgentState.DISCONNECTED) {
+                        "The packaged reader did not restore the requested demo position."
+                    }
+                    check(FileLibraryRepository(root.resolve("library")).books().single().progress in 0.17..0.23)
+                    if (System.getenv("CI") == "true") {
+                        val bounds = AtomicReference<java.awt.Rectangle>()
+                        SwingUtilities.invokeAndWait { bounds.set(frame!!.bounds) }
+                        val robot = java.awt.Robot()
+                        robot.waitForIdle()
+                        javax.imageio.ImageIO.write(robot.createScreenCapture(bounds.get()), "png", output.resolve("packaged-agent-reader.png").toFile())
+                    }
+                    true
+                } finally {
+                    SwingUtilities.invokeAndWait { connection.disconnect() }
+                }
+            } ?: false
             // Render the real settings screen in both palettes, not a mockup or a color-only test.
             listOf(false,true).forEach{dark->
                 SwingUtilities.invokeAndWait{
@@ -135,7 +173,7 @@ internal object PackagedRuntimeCheck {
                     javax.imageio.ImageIO.write(robot.createScreenCapture(bounds.get()),"png",output.resolve(if(dark)"packaged-settings-dark.png"else"packaged-settings-light.png").toFile())
                 }
             }
-            Files.writeString(output.resolve("runtime-check.json"),"""{"pdfRender":true,"webkitLoad":true,"webkitPageTurn":true,"sharedLibraryUI":true,"lightSettingsUI":true,"darkSettingsUI":true,"isolatedLibrary":true,"googleDefaultsConfigured":$googleConfigured,"googleDefaultsSHA256":"$googleFingerprint"}""")
+            Files.writeString(output.resolve("runtime-check.json"),"""{"pdfRender":true,"webkitLoad":true,"webkitPageTurn":true,"sharedLibraryUI":true,"lightSettingsUI":true,"darkSettingsUI":true,"isolatedLibrary":true,"agentControl":$agentChecked,"googleDefaultsConfigured":$googleConfigured,"googleDefaultsSHA256":"$googleFingerprint"}""")
         }finally{
             SwingUtilities.invokeAndWait{host?.close();frame?.dispose()}
             root.toFile().deleteRecursively()

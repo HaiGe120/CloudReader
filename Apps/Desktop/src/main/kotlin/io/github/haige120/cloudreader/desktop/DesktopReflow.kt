@@ -1,6 +1,7 @@
 package io.github.haige120.cloudreader.desktop
 
 import io.github.haige120.cloudreader.core.application.ReadingAppearance
+import io.github.haige120.cloudreader.core.application.ReaderLayout
 import io.github.haige120.cloudreader.core.application.resumeReflowPosition
 import io.github.haige120.cloudreader.core.reader.PreparedPublication
 import io.github.haige120.cloudreader.core.reader.ReflowScript
@@ -73,6 +74,9 @@ internal class ReflowDesktopHost(
     private var sourceAnchor = if (book.format == BookFormat.TXT)
         book.localLocation?.removePrefix("txt:")?.toIntOrNull() ?: book.textOffset.takeIf { it > 0 }
         else local?.getOrNull(3)?.toIntOrNull()
+    // WebKit may first lay out the chapter at the JFXPanel's provisional size. An
+    // anchor captured in that viewport can move a newly requested fraction on resize.
+    private var initialFraction = fraction.takeIf { sourceAnchor == null && local == null && it > 0.0 }
     private var pendingFragment: String? = null
     @Volatile private var currentAppearance = initialAppearance
     private var loaded = false
@@ -204,6 +208,7 @@ internal class ReflowDesktopHost(
     private fun navigate(index: Int, target: Double, fragment: String? = null) {
         if (closed.get() || index !in publication.chapters.indices) return
         clearHighlight()
+        initialFraction = null
         val sameChapter = index == chapterIndex
         sourceAnchor = null
         fraction = target
@@ -271,6 +276,20 @@ internal class ReflowDesktopHost(
     inner class Bridge {
         fun location(value: Double, page: Int, pages: Int, anchor: Int) {
             if (!loaded || !value.isFinite()) return
+            val target = initialFraction
+            initialFraction = null
+            if (target != null && currentAppearance.layout == ReaderLayout.SCROLL &&
+                kotlin.math.abs(value - target) > .001) {
+                // Reapply once against the measured scroll extent before publishing a
+                // checkpoint. A real turn or seek cancels the pending restoration.
+                val part = chapterIndex
+                Platform.runLater {
+                    if (loaded && !closed.get() && chapterIndex == part) {
+                        web?.engine?.executeScript("reader.restore($target)")
+                    }
+                }
+                return
+            }
             // The first reported location comes after CSS layout and passage restoration.
             web?.opacity = 1.0
             sourceAnchor = anchor

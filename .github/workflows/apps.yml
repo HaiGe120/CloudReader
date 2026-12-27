@@ -3,9 +3,9 @@ name: Android, Windows and Linux
 on:
   workflow_dispatch:
   push:
-    paths: ['Apps/Android/**', 'Apps/Desktop/**', 'Packages/CloudReaderKotlin/**', 'Packages/CloudReaderUI/**', 'Contracts/v1/**', 'release.properties', 'scripts/**', '.github/workflows/apps.yml']
+    paths: ['Tools/CloudReaderMCP/**', 'Apps/Android/**', 'Apps/Desktop/**', 'Packages/CloudReaderKotlin/**', 'Packages/CloudReaderUI/**', 'Contracts/v1/**', 'release.properties', 'scripts/**', '.github/workflows/apps.yml']
   pull_request:
-    paths: ['Apps/Android/**', 'Apps/Desktop/**', 'Packages/CloudReaderKotlin/**', 'Packages/CloudReaderUI/**', 'Contracts/v1/**', 'release.properties', 'scripts/**', '.github/workflows/apps.yml']
+    paths: ['Tools/CloudReaderMCP/**', 'Apps/Android/**', 'Apps/Desktop/**', 'Packages/CloudReaderKotlin/**', 'Packages/CloudReaderUI/**', 'Contracts/v1/**', 'release.properties', 'scripts/**', '.github/workflows/apps.yml']
 
 permissions:
   contents: read
@@ -77,12 +77,31 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils ca-certificates curl fakeroot fontconfig git libasound2 libfreetype6 libstdc++6 libx11-6 libxext6 libxi6 libxrender1 libxtst6 libgtk-3-0 libgl1 python3 unzip xvfb xauth
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends binutils ca-certificates curl fakeroot fontconfig git libasound2 libfreetype6 libstdc++6 libx11-6 libxext6 libxi6 libxrender1 libxtst6 libgtk-3-0 libgl1 python3 python3-venv unzip xvfb xauth
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17.0.20+8'
+      - uses: actions/setup-python@v5
+        if: matrix.platform == 'windows'
+        with:
+          python-version: '3.11'
+      - name: Exercise the MCP companion with an isolated Python environment
+        shell: bash
+        run: |
+          python3 -m venv .agent-env
+          if [ "${{ matrix.platform }}" = linux ]; then
+            interpreter="$PWD/.agent-env/bin/python"
+            smoke="$PWD/Tools/CloudReaderMCP/smoke.py"
+          else
+            interpreter="$(cygpath -m "$PWD/.agent-env/Scripts/python.exe")"
+            smoke="$(cygpath -m "$PWD/Tools/CloudReaderMCP/smoke.py")"
+          fi
+          "$interpreter" -m pip install --disable-pip-version-check -r Tools/CloudReaderMCP/requirements.txt
+          "$interpreter" -B -m unittest discover -s Tools/CloudReaderMCP -p 'test_*.py'
+          echo "CLOUDREADER_MCP_PYTHON=$interpreter" >> "$GITHUB_ENV"
+          echo "CLOUDREADER_MCP_SMOKE=$smoke" >> "$GITHUB_ENV"
       - shell: bash
         env:
           CLOUDREADER_GUI_TESTS: '1'

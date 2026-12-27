@@ -208,6 +208,23 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
             else -> { message = "${book.format.uppercase()} is stored in your library; its reader is not enabled." }
         }
     }
+    var readerGeneration by remember { mutableStateOf(0) }
+    val latestOpen by androidx.compose.runtime.rememberUpdatedState<(BookRecord) -> Unit> { target ->
+        destination = MainDestination.LIBRARY
+        readerContext = null
+        readerGeneration++
+        openBook(target)
+    }
+    val agentLibrary = remember(activity) {
+        AndroidAgentLibrary(activity, app,
+            currentText = { readerContext?.book?.takeIf { it.format == "txt" && destination == MainDestination.LIBRARY }?.id },
+            display = { latestOpen(it) })
+    }
+    val agent = remember(agentLibrary) { io.github.haige120.cloudreader.core.agent.AgentConnection(scope, agentLibrary) }
+    androidx.compose.runtime.DisposableEffect(agent) {
+        agentLibrary.attach()
+        onDispose { agent.disconnect(); agentLibrary.detach() }
+    }
     LaunchedEffect(pendingBookOpen?.id) { pendingBookOpen?.let { pendingBookOpen = null; openBook(it) } }
 
     LaunchedEffect(Unit) {
@@ -237,15 +254,17 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                 val expanded = maxWidth >= 840.dp
                 val textBook = readerContext?.book?.takeIf { it.format == "txt" && destination != MainDestination.ASSISTANT }
                 if (textBook != null) {
-                    TextBookScreen(
-                        app = app,
-                        book = textBook,
-                        onClose = { readerContext = null },
-                        onAsk = { excerpt, nearby ->
-                            readerContext = ReaderContext(textBook, excerpt.ifBlank { null }, nearby)
-                            destination = MainDestination.ASSISTANT
-                        },
-                    )
+                    androidx.compose.runtime.key(readerGeneration, textBook.id) {
+                        TextBookScreen(
+                            app = app,
+                            book = textBook,
+                            onClose = { readerContext = null },
+                            onAsk = { excerpt, nearby ->
+                                readerContext = ReaderContext(textBook, excerpt.ifBlank { null }, nearby)
+                                destination = MainDestination.ASSISTANT
+                            },
+                        )
+                    }
                 } else {
                     io.github.haige120.cloudreader.ui.CloudReaderShell(
                         destination, { destination = it }, snackbarHostState,
@@ -294,6 +313,7 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                                         onMessage = { message = it },
                                     )
                                     MainDestination.SETTINGS -> SettingsScreen(
+                                        agent = agent,
                                         activity = activity,
                                         app = app,
                                         onPickFolder = { folderLauncher.launch(null) },

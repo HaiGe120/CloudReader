@@ -6,13 +6,22 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
+import java.awt.Frame
 import java.nio.file.Path
 import java.nio.file.Files
+
+internal fun Frame.availableForAgentControl() =
+    isDisplayable && isShowing && (extendedState and Frame.ICONIFIED) == 0
 
 fun main(args:Array<String>){
     if(args.firstOrNull()=="--runtime-check"){
         require(args.size==2){"Supply a separate output directory for the runtime check."}
-        PackagedRuntimeCheck.run(Path.of(args[1]))
+        try {
+            PackagedRuntimeCheck.run(Path.of(args[1]))
+        } catch (failure: Throwable) {
+            failure.printStackTrace()
+            kotlin.system.exitProcess(1)
+        }
         kotlin.system.exitProcess(0)
     }
     application {
@@ -33,7 +42,7 @@ fun main(args:Array<String>){
             })
             onDispose{drop.isActive=false;window.dropTarget=null}
         }
-        CloudReaderDesktopApp(repository,SwingFilePicker(),root,incoming)
+        CloudReaderDesktopApp(repository,SwingFilePicker(),root,incoming, canControl = window::availableForAgentControl)
     }
 }
 }

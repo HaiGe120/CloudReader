@@ -6,11 +6,11 @@ provide file access, credential storage, PDF rendering and WebKit. The current
 reader scope follows the enabled iOS readers: TXT, PDF, EPUB, FB2 and CBZ.
 MOBI/AZW3/CBR remain importable storage-only formats.
 
-## Windows and Linux 1.2.7 preview
+## Windows and Linux 1.2.8 preview
 
 New readers start in scrolling mode. Saved page layouts still apply. Tap or click the progress line to show the reading controls over the page. Choose **Aa** to adjust the page layout and colors. Reflowable books also offer font and size controls.
 
-Download the Windows x64 MSI or Debian 12 amd64 DEB from the [unified 1.2.7 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.7-unified-preview). The release includes SHA-256 checksums, dependency notices and matching runtime source links. Windows uses an unsigned installer.
+Download the Windows x64 MSI or Debian 12 amd64 DEB from the [unified 1.2.8 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.8-unified-preview). The release includes SHA-256 checksums, dependency notices and matching runtime source links. Windows uses an unsigned installer.
 
 The shelf displays embedded covers and PDF first-page thumbnails. Click the reader’s progress indicator to reopen the controls. Ask AI resumes a book’s latest conversation and lets you review or exclude nearby text before sending with Ctrl+Enter. Settings offers app appearance, model browsing and optional provider web search. Manual translation uses your configured AI provider or local model. In Settings, choose a sync folder with the folder picker. Use Save question to write the draft or last question to a new text file.
 
@@ -23,6 +23,10 @@ properties files and UTF-16 TXT offsets. Original imported files are copied. New
 metadata writes are staged, deletion records are durable, and credentials stay
 outside portable manifests. `CLOUDREADER_DESKTOP_HOME` selects a separate library
 for test and development runs.
+
+## Agent access
+
+[Set up the MCP companion](../../Tools/CloudReaderMCP/README.md), then choose **Settings → Agent access → Set up MCP**. Pairing shares library metadata, including all titles. Opening books and changing saved positions requires the separate control switch. Disconnect to end the session.
 
 ## Library layout
 

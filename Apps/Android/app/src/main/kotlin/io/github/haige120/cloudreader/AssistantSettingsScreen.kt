@@ -166,6 +166,7 @@ fun SettingsScreen(
     onMessage: (String) -> Unit,
     onGoogleCredentialsSaved: () -> Unit = {},
     settingsModel: SettingsViewModel? = null,
+    agent: io.github.haige120.cloudreader.core.agent.AgentConnection? = null,
 ) {
     val scope = rememberCoroutineScope()
     val model: SettingsViewModel = settingsModel ?: viewModel(factory = SettingsViewModel.factory(app))
@@ -210,6 +211,7 @@ fun SettingsScreen(
                     label = { Text(choice.replaceFirstChar(Char::uppercase)) })
             }
         }
+        if (agent != null) io.github.haige120.cloudreader.ui.AgentSettings(agent)
         SectionTitle("Sync destinations")
         Text("Connect Google Drive, choose your account and allow backup access. No client ID or secret is needed for the standard connection.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (state.googleUseCustomCredentials) {

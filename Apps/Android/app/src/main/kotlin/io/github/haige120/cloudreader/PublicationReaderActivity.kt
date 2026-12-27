@@ -69,9 +69,7 @@ class PublicationReaderActivity:FragmentActivity(){
                     customBackground=app.preferences.get("reader.customBackground")?:"#fffdf7",
                     customForeground=app.preferences.get("reader.customForeground")?:"#292621",
                 ).validated()
-                session=ReaderSession(record.id,app.applicationScope,ReaderProgressWriter{bookID,progress,location->
-                    app.database.libraryDao().book(bookID)?.toDomain()?.let{app.library.progress(it,progress,location)}
-                })
+                session=app.sessions.create(record.id)
                 val publication=withContext(Dispatchers.IO){PublicationLoader.prepare(app.library.fileFor(record)?:error("The local file is missing"),File(cacheDir,"publications"),record.format)}
                 prepared=publication
                 app.library.opened(record)
