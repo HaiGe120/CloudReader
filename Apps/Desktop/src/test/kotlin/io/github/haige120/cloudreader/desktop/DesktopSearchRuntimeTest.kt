@@ -1,6 +1,7 @@
 package io.github.haige120.cloudreader.desktop
 
 import io.github.haige120.cloudreader.core.application.ReaderLayout
+import io.github.haige120.cloudreader.core.application.PageTurns
 import io.github.haige120.cloudreader.core.application.ReadingAppearance
 import io.github.haige120.cloudreader.core.reader.*
 import javafx.application.Platform
@@ -139,6 +140,30 @@ class DesktopSearchRuntimeTest {
             await("Explicit navigation must supersede a pending search") { saved.lastOrNull()?.first == .21 }
             assertFalse(swing { host.find.active })
         } finally { close() }
+    }
+
+    @Test fun aShortBilingualTextDoesNotOfferAPhantomNextPage() {
+        val file = tmp.newFile("short.html")
+        file.writeText(plainTextDocument("Water", "小河\n\nOne quiet river."))
+        val publication = PreparedPublication(tmp.root, listOf(PublicationChapter("Water", file)))
+        val turns = LinkedBlockingQueue<PageTurns>()
+        val saved = AtomicInteger()
+        val frame = swing { JFrame("CloudReader one-page check") }
+        val host = swing {
+            val reader = ReflowDesktopHost(BookRecord(newBookId(), "Water", BookFormat.TXT, file.toPath(), Instant.now(),
+                progress = .35), publication, {}, { _, _ -> }, {},
+                ReaderActions(navigation = { turns.offer(it) }, checkpoint = { _, _ -> saved.incrementAndGet() }),
+                ReadingAppearance(layout = ReaderLayout.SPREAD))
+            frame.add(reader.component)
+            frame.setSize(875, 460)
+            frame.isVisible = true
+            reader
+        }
+        try {
+            assertEquals(PageTurns(false, false), turns.poll(15, TimeUnit.SECONDS))
+            assertEquals("小河\n\nOne quiet river.", host.script("document.querySelector('article').textContent"))
+            assertEquals(0, saved.get())
+        } finally { swing { host.close(); frame.dispose() } }
     }
 
     @Test fun oddFinalSpreadIsVisibleAndHasNoPhantomPage() {

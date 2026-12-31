@@ -39,6 +39,7 @@ class PublicationReaderActivity:FragmentActivity(){
     private var session:ReaderSession?=null
     private var chapter by mutableIntStateOf(0)
     private var fraction by mutableDoubleStateOf(0.0)
+    private var turns by mutableStateOf(PageTurns())
     private var pendingFragment: String? = null
     private var loading = false
     private var edition = ""
@@ -251,8 +252,8 @@ class PublicationReaderActivity:FragmentActivity(){
                                         navigate(target, position, exact = value)
                                     }
                                 },
-                                canPrevious = if (comic) imageIndex > 0 else progress > 0,
-                                canNext = if (comic) imageIndex + pageStep < publication.images.size else progress < 1,
+                                canPrevious = if (comic) imageIndex > 0 else turns.previous,
+                                canNext = if (comic) imageIndex + pageStep < publication.images.size else turns.next,
                                 extra = if (!comic && publication.chapters.size > 1) {
                                     {
                                         TextButton(onClick = { contentsOpen = true }) {
@@ -412,6 +413,7 @@ class PublicationReaderActivity:FragmentActivity(){
                 place = current
                 fraction = value.coerceIn(0.0, 1.0)
                 val total = prepared?.chapters?.size ?: return@runOnUiThread
+                turns = PageTurns.reflow(chapter, total, pages, fraction)
                 if (moved || navigationPending) {
                     savedProgress = exactSeek ?: spineProgress(chapter, fraction, total)
                     navigationPending = false

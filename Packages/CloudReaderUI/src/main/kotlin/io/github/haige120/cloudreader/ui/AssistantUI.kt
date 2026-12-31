@@ -1,6 +1,7 @@
 package io.github.haige120.cloudreader.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,9 +19,68 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.haige120.cloudreader.core.model.ChatRecord
 
+/** Render exactly the current source, even if a previous chat has a different passage. */
+data class BookContextPreview(
+    val title: String?,
+    val description: String?,
+    val selected: String?,
+    val nearby: String?,
+) {
+    val available get() = listOf(title, description, selected, nearby).any { !it.isNullOrBlank() }
+}
+
+@Composable
+private fun BookContextConsent(
+    preview: BookContextPreview, included: Boolean, busy: Boolean, compact: Boolean, onConsent: (Boolean) -> Unit,
+) {
+    var review by remember(preview, included) { mutableStateOf(false) }
+    val selection = preview.selected?.takeIf(String::isNotBlank)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(included, onCheckedChange = onConsent, enabled = !busy)
+        Column(Modifier.weight(1f)) {
+            Text(if (selection != null) "Include book details and highlighted text" else "Include book details and excerpts")
+            if (!compact) Text("Included excerpts are saved and synced with this chat.",
+                style = MaterialTheme.typography.labelSmall)
+        }
+        if (included) TextButton(onClick = { review = true }) { Text("Review") }
+    }
+    if (included && !compact) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            preview.title?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            (selection ?: preview.nearby ?: preview.description)?.takeIf(String::isNotBlank)?.let {
+                Text(it.take(280).dropLastWhile(Char::isHighSurrogate), style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    if (included && review) AlertDialog(
+        onDismissRequest = { review = false },
+        title = { Text("Book context") },
+        text = {
+            SelectionContainer {
+                Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Book" to preview.title, "Brief description" to preview.description,
+                        "Highlighted text" to selection, "Nearby text" to preview.nearby).forEach { (label, text) ->
+                        if (!text.isNullOrBlank()) {
+                            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text(text.take(18_000).dropLastWhile(Char::isHighSurrogate))
+                        }
+                    }
+                    Text("Selection and nearby text can each use up to 18,000 characters.",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { review = false }) { Text("Done") } },
+    )
+}
+
 @Composable
 fun AssistantContent(chats: List<ChatRecord>, active: ChatRecord?, draft: String, busy: Boolean,
-    includeContext: Boolean, contextPreview: String?, error: String?, profileLabel: String,
+    includeContext: Boolean, contextPreview: BookContextPreview?, error: String?, profileLabel: String,
     onDraft: (String) -> Unit, onSelect: (String) -> Unit, onNew: () -> Unit,
     onConsent: (Boolean) -> Unit, onSend: () -> Unit, onCancel: () -> Unit, onRetry: () -> Unit,
     onDelete: () -> Unit, onShare: (() -> Unit)? = null, keyboardSend: Boolean = false,
@@ -76,16 +136,8 @@ fun AssistantContent(chats: List<ChatRecord>, active: ChatRecord?, draft: String
             if (busy) item { CircularProgressIndicator() }
         }
         val keyboardVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-        if (contextPreview != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(includeContext, onCheckedChange = onConsent, enabled = !busy)
-                Column(Modifier.weight(1f)) {
-                    Text("Include book details and excerpts")
-                    Text("Selection and nearby text can each use up to 18,000 characters. Included excerpts are saved and synced with this chat.", style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            if (includeContext && !keyboardVisible) Text(contextPreview.take(240), style = MaterialTheme.typography.bodySmall,
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (contextPreview?.available == true) {
+            BookContextConsent(contextPreview, includeContext, busy, keyboardVisible, onConsent)
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3) }
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current

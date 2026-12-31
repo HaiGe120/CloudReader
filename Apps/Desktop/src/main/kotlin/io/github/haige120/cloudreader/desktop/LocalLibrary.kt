@@ -29,7 +29,9 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
             BookMetadata(info.title, info.author, info.subject)
         }
     }
-    private val edits = BookMetadataEdits(root.resolve("metadata-edits").toFile())
+    private val edits = BookMetadataEdits(root.resolve("metadata-edits").toFile()) {
+        contentDir.resolve(it.fileName).normalize().takeIf { path -> path.parent == contentDir }?.toFile()
+    }
     private var state: SyncManifest
     init {
         Files.createDirectories(metadataDir); Files.createDirectories(contentDir)

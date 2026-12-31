@@ -2,6 +2,7 @@ package io.github.haige120.cloudreader.core.application
 
 import io.github.haige120.cloudreader.core.model.BookRecord
 import io.github.haige120.cloudreader.core.model.canonicalUUID
+import io.github.haige120.cloudreader.core.reader.BookEdition
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -15,11 +16,16 @@ import kotlinx.serialization.json.JsonObject
  * Device-only provenance for the single v1 book timestamp. No paths or extra
  * fields enter the manifest. A page turn invalidates the entry by revision.
  */
-class BookMetadataEdits(private val directory: File) {
+class BookMetadataEdits(private val directory: File, private val source: (BookRecord) -> File?) {
+    // A replacement may keep the same record revision and even the same byte length and mtime.
+    // Reuse the inexpensive file identity used by the device-only passage locator.
+    private fun edition(book: BookRecord) = runCatching { source(book)?.let { BookEdition.read(it).token } }.getOrNull()
+
     @Serializable
     private data class Edit(
         val revision: Double,
         val positionRevision: Double,
+        val edition: String? = null,
         val renamed: Boolean = false,
         val favoriteChanged: Boolean = false,
         val published: Map<String, Double> = emptyMap(),
@@ -30,7 +36,9 @@ class BookMetadataEdits(private val directory: File) {
     private fun read(book: BookRecord): Edit? {
         val file = path(book.id)
         if (!file.exists()) return null
-        return Json.decodeFromString<Edit>(file.readText()).takeIf { it.revision == book.modifiedAt }
+        return Json.decodeFromString<Edit>(file.readText()).takeIf {
+            it.revision == book.modifiedAt && it.edition != null && it.edition == edition(book)
+        }
     }
 
     private fun save(id: String, edit: Edit) {
@@ -45,7 +53,7 @@ class BookMetadataEdits(private val directory: File) {
     // Serialize this operation and the host's durable book write with other metadata edits.
     fun edit(book: BookRecord, title: String = book.title, favorite: Boolean = book.isBookmarked, now: Double): BookRecord {
         if (title == book.title && favorite == book.isBookmarked) return book
-        val prior = read(book) ?: Edit(book.modifiedAt, book.modifiedAt)
+        val prior = read(book) ?: Edit(book.modifiedAt, book.modifiedAt, edition(book))
         val revision = nextBookRevision(book.modifiedAt, now)
         save(book.id, prior.copy(revision = revision, renamed = prior.renamed || title != book.title,
             favoriteChanged = prior.favoriteChanged || favorite != book.isBookmarked))

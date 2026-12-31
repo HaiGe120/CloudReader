@@ -2,6 +2,7 @@ package io.github.haige120.cloudreader
 
 import android.app.Activity
 import android.content.Intent
+import io.github.haige120.cloudreader.ui.BookContextPreview
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -98,8 +99,9 @@ fun AssistantScreen(app: CloudReaderApp, context: ReaderContext?, onRead: (io.gi
     io.github.haige120.cloudreader.ui.AssistantContent(
         keyboardSend = true, chats = chats, active = active, draft = state.draft, busy = state.busy,
         includeContext = state.includeContext,
-        contextPreview = if (readerContext != null) readerContext.selectedText ?: readerContext.boundedBookText ?: readerContext.book?.title
-            else active?.selectedText ?: active?.bookContext ?: active?.bookTitle,
+        contextPreview = if (readerContext != null) BookContextPreview(readerContext.book?.title,
+            readerContext.book?.briefDescription, readerContext.selectedText, readerContext.boundedBookText)
+            else active?.let { BookContextPreview(it.bookTitle, it.bookDescription, it.selectedText, it.bookContext) },
         error = state.error, profileLabel = "$aiName · ${model.ifBlank { "Set up an AI model in Settings" }}",
         onDraft = assistant::updateDraft, onSelect = assistant::selectConversation, onNew = {
             scope.launch {

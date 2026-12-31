@@ -139,6 +139,15 @@ class ReadingExperienceTest {
         assertNull(started.author)
     }
 
+    @Test fun turnsUsePhysicalPagesAndChapterEdgesIndependentlyOfStoredProgress() {
+        assertEquals(PageTurns(false, false), PageTurns.reflow(0, 1, 1, .7))
+        assertEquals(PageTurns(false, true), PageTurns.reflow(0, 2, 1, 0.0))
+        assertEquals(PageTurns(true, false), PageTurns.reflow(1, 2, 1, 0.0))
+        assertEquals(PageTurns(true, true), PageTurns.reflow(1, 3, 1, 0.0))
+        assertEquals(PageTurns(true, true), PageTurns.reflow(0, 1, 3, .4))
+        assertEquals(PageTurns(true, false), PageTurns.reflow(0, 1, 3, 1.0))
+    }
+
     @Test fun literalUnicodeSearchKeepsOriginalUtf16RangesAndMoreResults() = runBlocking {
         val body = "🌔 文 (a+b).\n \tOPEN\nThen (A+b). open 继续阅读。"
         val index = BookSearchIndex.text(body)
@@ -221,19 +230,21 @@ class ReadingExperienceTest {
 
     @Test fun deviceOnlyMetadataSurvivesPublishEchoRetryAndRestartUntilARealMove() {
         val dir = tmp.newFolder()
+        val source = tmp.newFile("edition.txt")
+        fun state() = BookMetadataEdits(dir) { source }
         val local = book.copy(progress = .2, localLocation = "old")
-        val first = BookMetadataEdits(dir).edit(local, title = "Mine", now = 20.0)
-        BookMetadataEdits(dir).published(first, "first")
-        val second = BookMetadataEdits(dir).edit(first, favorite = true, now = 25.0)
+        val first = state().edit(local, title = "Mine", now = 20.0)
+        state().published(first, "first")
+        val second = state().edit(first, favorite = true, now = 25.0)
         val remote = local.copy(progress = .72, modifiedAt = 18.0)
-        val combined = BookMetadataEdits(dir).reconcile(second, remote, 30.0)
+        val combined = state().reconcile(second, remote, 30.0)
         assertEquals(.72, combined.progress, 0.0)
         assertTrue(combined.isBookmarked)
         assertEquals("Mine", combined.title)
         assertNull(combined.localLocation)
-        assertEquals(combined, BookMetadataEdits(dir).reconcile(combined, first, 35.0))
-        assertEquals(combined, BookMetadataEdits(dir).reconcile(combined, remote, 35.0))
+        assertEquals(combined, state().reconcile(combined, first, 35.0))
+        assertEquals(combined, state().reconcile(combined, remote, 35.0))
         val moved = combined.copy(progress = .15, modifiedAt = 40.0)
-        assertEquals(moved, BookMetadataEdits(dir).reconcile(moved, combined, 45.0))
+        assertEquals(moved, state().reconcile(moved, combined, 45.0))
     }
 }

@@ -1,5 +1,6 @@
 package io.github.haige120.cloudreader.desktop
 
+import io.github.haige120.cloudreader.core.application.PageTurns
 import io.github.haige120.cloudreader.core.application.ReadingAppearance
 import io.github.haige120.cloudreader.core.application.ReaderLayout
 import io.github.haige120.cloudreader.core.application.resumeReflowPosition
@@ -341,7 +342,9 @@ internal class ReflowDesktopHost(
             val place = ReadingPlace(part, anchor, relativeHeight)
             point = ReadingPoint(progress, place)
             val spread = currentAppearance.columns(web?.width?.toInt() ?: 0) == 2 && page < pages
-            lastPage = page + (if (spread) 1 else 0) >= pages
+            val turns = PageTurns.reflow(part, publication.chapters.size, pages, fraction)
+            lastPage = if (currentAppearance.layout == ReaderLayout.SCROLL)
+                pages == 1 || fraction >= 1.0 else page + (if (spread) 1 else 0) >= pages
             val caption = if (spread) "Pages $page–${page + 1} of $pages" else "Page $page of $pages"
             val locator = place.encode(edition, progress)
             val anchorChanged = locator != recordedLocation
@@ -350,6 +353,7 @@ internal class ReflowDesktopHost(
                 if (part == chapterIndex) {
                     status("${publication.chapters[part].title} · $caption")
                     // Viewport reports drive the chrome. Only deliberate navigation writes a checkpoint.
+                    actions.navigation(turns)
                     position(if (changed) progress else observed, locator)
                     if (changed) actions.checkpoint(progress, locator)
                     else if (anchorChanged) actions.anchor(progress, locator)

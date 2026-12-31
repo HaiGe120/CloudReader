@@ -100,6 +100,44 @@ class ReadingParitySyncTest {
         assertEquals(1.0, book().progress, 0.0)
     }
 
+    @Test fun renameAloneLeavesAnUnrelatedRemoteFavoriteIntact() = exerciseMetadataEdit(rename = true, favorite = false)
+    @Test fun favoriteAloneKeepsTheRemoteTitle() = exerciseMetadataEdit(rename = false, favorite = true)
+    @Test fun bothMetadataEditsKeepTheNewerRewindAcrossDestinations() = exerciseMetadataEdit(rename = true, favorite = true)
+
+    private fun exerciseMetadataEdit(rename: Boolean, favorite: Boolean) = isolated {
+        library.opened(original)
+        if (rename) library.rename(original, "Edited")
+        if (favorite) library.bookmark(original)
+        library = LibraryRepository(app, dao, managed)
+        val remote = original.copy(title = "Remote", isBookmarked = !favorite, progress = .72, modifiedAt = 3.0)
+        store.publish(remote, text)
+        store.fail = true
+        try { sync(); fail("Expected a failed manifest write") } catch (_: IOException) {}
+        assertEquals(.72, book().progress, 0.0)
+        store.fail = false
+        sync()
+        val result = store.remote()
+        assertEquals(if (rename) "Edited" else "Remote", result.title)
+        assertTrue(result.isBookmarked)
+        assertEquals(.72, result.progress, 0.0)
+        assertNotNull(book().lastOpenedAt)
+
+        val other = Store()
+        other.publish(remote.copy(progress = .15, modifiedAt = 4.0), text)
+        sync(other, "second")
+        assertEquals(.15, book().progress, 0.0)
+        library = LibraryRepository(app, dao, managed)
+        sync()
+        assertEquals(.15, store.remote().progress, 0.0)
+        assertEquals(result.title, book().title)
+        assertTrue(book().isBookmarked)
+        library.progress(book(), .13, "txt:130:utf16")
+        library.bookmark(book())
+        sync()
+        assertEquals(.13, store.remote().progress, 0.0)
+        assertFalse(store.remote().isBookmarked)
+    }
+
     @Test fun retryAndRestartKeepBothMetadataEditsAndIgnoreOlderProviderEcho() = isolated {
         val other = Store()
         library.rename(original, "My copy")
@@ -132,6 +170,23 @@ class ReadingParitySyncTest {
         other.uploadContent = { library.progress(book(), .15, "txt:150:utf16") }
         sync(other)
         assertEquals(.15, other.remote().progress, 0.0)
+    }
+
+    @Test fun sameSizeAndTimestampReplacementCannotInheritTheOldEditHistory() = isolated {
+        library.rename(original, "Edited")
+        sync()
+        val file = requireNotNull(library.fileFor(original))
+        val replacement = text.copyOf().also { it[0] = 42 }
+        val stage = File(root, "replacement.txt").apply { writeBytes(replacement) }
+        assertTrue(stage.setLastModified(file.lastModified()))
+        assertTrue(stage.renameTo(file))
+        sync()
+        assertEquals(2L, library.files.digestReads)
+        assertArrayEquals(replacement, store.objects.getValue(SyncCodec.bookObjectName(original)))
+        val peer = Store()
+        peer.publish(original.copy(progress = .72, modifiedAt = 3.0), replacement)
+        sync(peer, "second")
+        assertEquals(.20, book().progress, 0.0)
     }
 
     @Test fun oneHundredRoutineTurnsHashOnceAndEqualTimeDivergenceIsRecordedOnlyOnce() = isolated {

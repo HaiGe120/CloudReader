@@ -281,6 +281,7 @@ internal open class FixedDesktopHost(
         val caption = if (visible.first == visible.last) "Page ${page + 1} of $count" else "Pages ${page + 1}–${visible.last + 1} of $count"
         canvas.accessibleContext.accessibleName = caption
         status(caption)
+        actions.navigation(PageTurns(visible.first > 0, visible.last + 1 < count))
         val progress = if (pdf) (visible.last + 1.0) / count else page.toDouble() / maxOf(1, count - 1)
         val location = "$locatorPrefix$page"
         position(progress, location)

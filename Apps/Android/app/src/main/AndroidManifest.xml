@@ -51,6 +51,7 @@
         </activity>
         <activity
             android:name=".PublicationReaderActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
         <activity
             android:name=".PdfReaderActivity"

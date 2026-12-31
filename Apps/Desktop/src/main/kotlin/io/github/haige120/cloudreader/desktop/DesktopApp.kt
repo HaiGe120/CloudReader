@@ -181,7 +181,8 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                 val answer = withContext(Dispatchers.IO) {
                     val profile = settings.profile()
                     desktopAnswer(profile, settings, secrets, prepared.messages,
-                        prepared.bookTitle.takeIf { prepared.includeBookContext },
+                        listOfNotNull(prepared.bookTitle, prepared.bookDescription).joinToString(" — ")
+                            .takeIf { prepared.includeBookContext && it.isNotBlank() },
                         prepared.selectedText.takeIf { prepared.includeBookContext },
                         prepared.bookContext.takeIf { prepared.includeBookContext })
                 }
@@ -258,8 +259,8 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                 val fromReader = contextBook != null
                 val selectedPassage = if (fromReader) excerpt else active?.selectedText
                 val bookText = if (fromReader) nearby else active?.bookContext
-                val preview = listOfNotNull(selectedPassage?.take(110), bookText?.take(125))
-                    .joinToString("\n").ifBlank { source?.title ?: active?.bookTitle.orEmpty() }.ifBlank { null }
+                val description = if (fromReader) source?.briefDescription else active?.bookDescription
+                val preview = BookContextPreview(source?.title ?: active?.bookTitle, description, selectedPassage, bookText)
                 fun send() {
                     val question = draft.trim()
                     if (busy || question.isEmpty()) return
@@ -268,7 +269,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                         bookID = source?.id?.value, bookTitle = source?.title, createdAt = now, modifiedAt = now)
                     val message = ChatMessage(UUID.randomUUID().toString().uppercase(), "user", question, now)
                     request(chat.copy(messages = chat.messages + message, selectedText = selectedPassage.takeIf { includeContext },
-                        bookTitle = source?.title ?: chat.bookTitle, bookDescription = chat.bookDescription.takeIf { includeContext },
+                        bookTitle = source?.title ?: chat.bookTitle, bookDescription = description.takeIf { includeContext },
                         bookContext = bookText.takeIf { includeContext }, includeBookContext = includeContext, modifiedAt = now),
                         saveQuestion = true, source = source)
                 }
@@ -311,7 +312,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                     shareLabel = "Save question",
                     onShare = {
                         val prompt = shareQuestion(draft, active, includeContext, source?.title ?: active?.bookTitle,
-                            active?.bookDescription, selectedPassage, bookText)
+                            description, selectedPassage, bookText)
                         if (prompt.isBlank()) scope.launch { snackbar.showSnackbar("Enter a question first.") }
                         else picker.choosePromptFile()?.let { path ->
                             task(scheduleSync = false) {

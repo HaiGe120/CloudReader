@@ -7,7 +7,11 @@ import android.view.ViewGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -112,13 +116,22 @@ class TextReaderChromeTest {
     @Test fun searchHighlightsTheSelectedPassageAndBackRestoresTheExactStartingPoint() {
         val current = mutableStateOf(Triple(.15, sample.indexOf("Passage 70:"), .2))
         val start = current.value
+        val width = mutableStateOf(1f)
+        val size = mutableStateOf(18f)
+        val writes = mutableListOf<Triple<Double, Int, Double>>()
         compose.setContent {
             MaterialTheme {
                 val (value, offset, y) = current.value
-                TextReaderContent(bookId = "search", title = "Fixture", contents = sample,
-                    initialProgress = value, progress = value, initialOffset = offset, facingOffset = offset,
-                    initialY = y, onPosition = { progress, at, height -> current.value = Triple(progress, at, height) },
-                    onSettingChanged = { _, _ -> }, onClose = {}, onAsk = {})
+                Box(Modifier.fillMaxWidth(width.value)) {
+                    TextReaderContent(bookId = "search", title = "Fixture", contents = sample,
+                        initialProgress = value, progress = value, initialOffset = offset, facingOffset = offset,
+                        appearance = TextReaderAppearance(fontSize = size.value), initialY = y,
+                        onPosition = { progress, at, height ->
+                            current.value = Triple(progress, at, height)
+                            writes += current.value
+                        },
+                        onSettingChanged = { _, _ -> }, onClose = {}, onAsk = {})
+                }
             }
         }
         compose.onNodeWithContentDescription("Show reading controls").performClick()
@@ -127,7 +140,7 @@ class TextReaderChromeTest {
         compose.waitUntil(8_000) { compose.onAllNodesWithText("1 match").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Text").performClick()
         compose.waitUntil(5_000) { current.value.second == sample.indexOf("Passage 358:") }
-        onView(isAssignableFrom(ScrollView::class.java)).check { view, missing ->
+        fun assertMatchInView() = onView(isAssignableFrom(ScrollView::class.java)).check { view, missing ->
             if (missing != null) throw missing
             val page = (view as ScrollView).getChildAt(0) as TextView
             val at = current.value.second
@@ -138,8 +151,39 @@ class TextReaderChromeTest {
             assertEquals(at, content.getSpanStart(mark))
             assertEquals(at + "Passage 358:".length, content.getSpanEnd(mark))
         }
+        assertMatchInView()
+        val visited = current.value
+        for ((newWidth, newSize) in listOf(.77f to 30f, 1f to 20f)) {
+            compose.runOnIdle { width.value = newWidth; size.value = newSize }
+            compose.waitForIdle()
+            assertMatchInView()
+            compose.runOnIdle {
+                assertEquals(visited, current.value)
+                assertEquals("Reflow must leave the portable position untouched", listOf(visited), writes)
+            }
+        }
         compose.onNodeWithText("Back").performClick()
-        compose.runOnIdle { assertEquals(start, current.value) }
+        compose.runOnIdle {
+            assertEquals(start, current.value)
+            assertEquals(listOf(visited, start), writes)
+        }
+    }
+
+    @Test fun aShortBilingualTextIsOnePageWithNoPhantomNextPage() {
+        val text = "小河\n\nOne quiet river."
+        compose.setContent {
+            MaterialTheme {
+                TextReaderContent(bookId = "short", title = "Fixture", contents = text, progress = 0.0,
+                    appearance = TextReaderAppearance(layout = "facing"),
+                    onPosition = { _, _, _ -> throw AssertionError("Initial pagination moved the reader") },
+                    onSettingChanged = { _, _ -> }, onClose = {}, onAsk = {})
+            }
+        }
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("Page 1 of 1").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Next page").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Previous page").assertIsNotEnabled()
+        onView(withText(text)).check(androidx.test.espresso.assertion.ViewAssertions.matches(isDisplayed()))
     }
 
     @Test fun favoritesAndPageTurnsAreAvailableInTheScrollingReader() {

@@ -45,6 +45,16 @@ data class LibraryPresentation(
     }.let { if (filter == ShelfFilter.READING) it.sortedByDescending(BookRecord::lastOpenedAt) else it }
 }
 
+/** Page turns follow the measured viewport. A portable fraction can lie inside a one-page chapter. */
+data class PageTurns(val previous: Boolean = false, val next: Boolean = false) {
+    companion object {
+        fun reflow(section: Int, sections: Int, pageCount: Int, viewportProgress: Double) = PageTurns(
+            previous = section > 0 || pageCount > 1 && viewportProgress > 0.0,
+            next = section + 1 < sections || pageCount > 1 && viewportProgress < 1.0,
+        )
+    }
+}
+
 fun comicSpread(index: Int, pageCount: Int, appearance: ReadingAppearance, widthDp: Int): List<Int> {
     if (pageCount <= 0) return emptyList()
     val count = appearance.columns(widthDp)

@@ -44,6 +44,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     var favorite by remember(book.isFavorite) { mutableStateOf(book.isFavorite) }
     var appearance by remember { mutableStateOf(settings.readerAppearance()) }
     var status by remember { mutableStateOf("Opening…") }
+    var turns by remember { mutableStateOf(PageTurns()) }
     var chapter by remember { mutableIntStateOf(0) }
     var openError by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableDoubleStateOf(book.progress.takeIf(Double::isFinite)?.coerceIn(0.0,1.0) ?: 0.0) }
@@ -95,7 +96,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
         ReaderActions(toggle = { controls = !controls }, checkpoint = { fraction, location ->
             progress = fraction
             latestPosition(fraction, location)
-        }, anchor = { value, location -> latestAnchor(value, location) },
+        }, anchor = { value, location -> latestAnchor(value, location) }, navigation = { turns = it },
             ask = { text, nearby -> latestAsk(text, nearby) },
             translate = { overlay?.clear(); translation = ReaderTranslation.englishWord(it) ?: it.trim() },
             highlight = overlay?.let { layer ->
@@ -188,6 +189,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                                     finder?.dismiss()
                                     reader.seek(publication.progressMap?.portable(value) ?: value)
                                 },
+                                canPrevious = turns.previous, canNext = turns.next,
                                 extra = when {
                                     fixed -> { { ZoomControls(reader) } }
                                     reader is ReflowDesktopHost && publication.chapters.size > 1 -> { {
@@ -344,6 +346,7 @@ internal data class ReaderActions(
     val toggle: () -> Unit = {},
     val checkpoint: (Double, String) -> Unit = { _, _ -> },
     val anchor: (Double, String) -> Unit = { _, _ -> },
+    val navigation: (PageTurns) -> Unit = {},
     val ask: (String, String) -> Unit = { _, _ -> },
     val translate: (String) -> Unit = {},
     val highlight: ((DesktopHighlight?) -> Unit)? = null,

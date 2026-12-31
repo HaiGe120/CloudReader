@@ -106,6 +106,73 @@ class ReadingParitySyncTest {
         }
     }
 
+    @Test fun renameAloneKeepsTheRemoteFavoriteAndNewerRewind() = exerciseEdit(rename = true, favorite = false)
+    @Test fun favoriteAloneKeepsTheRemoteTitleAndNewerRewind() = exerciseEdit(rename = false, favorite = true)
+    @Test fun bothEditsSurviveARewindThenAReplayOfTheFirstProvider() = exerciseEdit(rename = true, favorite = true)
+
+    private fun exerciseEdit(rename: Boolean, favorite: Boolean) = runBlocking {
+        val (repo, book) = fixture()
+        val initial = repo.manifest()
+        fun snapshot(progress: Double, revision: Double) = initial.copy(books = initial.books.map {
+            it.copy(book = it.book.copy(progress = progress, modifiedAt = revision,
+                title = "Remote", isBookmarked = !favorite))
+        })
+        // Three ordered historical revisions, independent of host clock resolution.
+        val base = book.modifiedAt - 100.0
+        repo.installManifest(initial.copy(books = initial.books.map {
+            it.copy(book = it.book.copy(modifiedAt = base))
+        }), emptyMap())
+        repo.opened(book.id)
+        if (rename) repo.rename(book.id, "Edited")
+        if (favorite) repo.setFavorite(book.id, true)
+        val first = Store().apply { publish(snapshot(.72, base + 1)) }
+        val second = Store().apply { publish(snapshot(.15, base + 2)) }
+        val reopened = FileLibraryRepository(library)
+        reopened.sync(first)
+        assertEquals(.72, first.remote().progress, 0.0)
+        reopened.sync(second, "second")
+        assertEquals(.15, second.remote().progress, 0.0)
+
+        val again = FileLibraryRepository(library)
+        again.sync(first)
+        val saved = again.books().single()
+        assertEquals(.15, saved.progress, 0.0)
+        assertEquals(.15, first.remote().progress, 0.0)
+        assertEquals(if (rename) "Edited" else "Remote", saved.title)
+        assertTrue(saved.isFavorite)
+        assertNotNull(saved.lastOpenedAt)
+        again.savePosition(book.id, .13, "txt:13")
+        again.setFavorite(book.id, false)
+        again.sync(first)
+        assertEquals(.13, first.remote().progress, 0.0)
+        assertFalse(first.remote().isBookmarked)
+    }
+
+    @Test fun sameSizeAndTimestampReplacementCannotInheritTheOldEditHistory() = runBlocking {
+        val (repo, book) = fixture()
+        val initial = repo.manifest()
+        val base = book.modifiedAt - 100.0
+        repo.installManifest(initial.copy(books = initial.books.map {
+            it.copy(book = it.book.copy(modifiedAt = base))
+        }), emptyMap())
+        repo.rename(book.id, "Edited")
+        val stamp = Files.getLastModifiedTime(book.sourcePath)
+        val replacement = Files.readAllBytes(book.sourcePath).also { it[0] = 42 }
+        val stage = Files.write(root.resolve("replacement.txt"), replacement)
+        Files.setLastModifiedTime(stage, stamp)
+        Files.move(stage, book.sourcePath, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        val store = Store()
+        repo.sync(store)
+        assertArrayEquals(replacement, store.objects.getValue(SyncCodec.bookObjectName(book.portable())))
+        assertEquals(2L, repo.files.digestReads)
+        val peer = Store()
+        peer.publish(initial.copy(books = initial.books.map {
+            it.copy(book = it.book.copy(progress = .72, modifiedAt = base + 1), sha256 = digest(replacement))
+        }))
+        repo.sync(peer, "second")
+        assertEquals(.20, repo.books().single().progress, 0.0)
+    }
+
     @Test fun transferRechecksLocalStateAndDoesNotOverwriteANewerPosition() = runBlocking {
         val (repo, book) = fixture()
         val store = Store()
