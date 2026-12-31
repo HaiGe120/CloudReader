@@ -57,7 +57,7 @@ class DesktopSearchRuntimeTest {
         file.writeText("<html><head></head><body>" + (1..90).joinToString("") {
             "<p>One quiet <b>river</b> through the hills. " + "A line to rewrap with changing type. ".repeat(4) + "</p>"
         } + "</body></html>")
-        val edition = BookEdition.read(file).token
+        val edition = desktopBookEdition(file).token
         val publication = PreparedPublication(tmp.root, listOf(PublicationChapter("Water", file)))
         val original = BookRecord(newBookId(), "River", BookFormat.EPUB, file.toPath(), Instant.now(), progress = .125)
         val reports = AtomicInteger()

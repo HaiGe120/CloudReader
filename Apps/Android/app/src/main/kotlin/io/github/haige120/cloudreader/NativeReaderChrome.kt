@@ -13,6 +13,8 @@ import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.ComposeView
 import io.github.haige120.cloudreader.ui.CloudReaderTheme
 import io.github.haige120.cloudreader.ui.FindInBookDialog
@@ -334,6 +336,9 @@ internal class NativeReaderChrome(
         }
         overlay.setContent {
             CloudReaderTheme {
+                val active = state.active
+                SideEffect { updateHeader(active) }
+                BackHandler(enabled = active && !state.showing) { state.back() }
                 FindInBookDialog(state)
                 MatchBar(state)
             }
@@ -401,10 +406,14 @@ internal class NativeReaderChrome(
         controller.isAppearanceLightNavigationBars = light
     }
 
+    private fun updateHeader(showingMatch: Boolean) {
+        toolbar.visibility = if (controlsVisible && !showingMatch) View.VISIBLE else View.GONE
+        headerShade.visibility = toolbar.visibility
+    }
+
     fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
-        toolbar.visibility = if (visible) View.VISIBLE else View.GONE
-        headerShade.visibility = toolbar.visibility
+        updateHeader(finder?.active == true)
         updateNavigationVisibility()
         restore.visibility = if (showRestoreControl && !visible) View.VISIBLE else View.GONE
         val controller = WindowCompat.getInsetsController(activity.window, root)

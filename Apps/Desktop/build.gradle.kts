@@ -32,6 +32,9 @@ dependencies {
     implementation("com.github.mwiede:jsch:2.27.3")
     implementation("org.bouncycastle:bcprov-jdk18on:1.83")
     implementation("org.apache.pdfbox:pdfbox:3.0.6")
+    // Windows NIO omits regular-file IDs on JDK 17. Keep the native bridge out of Linux packages.
+    val jna = "net.java.dev.jna:jna:5.17.0"
+    if (javafxPlatform == "win") implementation(jna) else compileOnly(jna)
     implementation("org.jsoup:jsoup:1.23.2")
     listOf("base", "graphics", "controls", "media", "web", "swing").forEach {
         implementation("org.openjfx:javafx-$it:21.0.9:$javafxPlatform")

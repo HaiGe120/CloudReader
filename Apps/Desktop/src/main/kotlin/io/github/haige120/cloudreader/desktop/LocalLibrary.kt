@@ -23,13 +23,13 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
     private val stateFile = root.resolve("portable-state.json")
     // A move retires queued saves from the previous native view, even when the book ID is unchanged.
     private val positionGenerations = mutableMapOf<String, Long>()
-    internal val files = BookFiles { file ->
+    internal val files = BookFiles(::desktopBookEdition) { file ->
         Loader.loadPDF(file).use { pdf ->
             val info = pdf.documentInformation
             BookMetadata(info.title, info.author, info.subject)
         }
     }
-    private val edits = BookMetadataEdits(root.resolve("metadata-edits").toFile()) {
+    private val edits = BookMetadataEdits(root.resolve("metadata-edits").toFile(), ::desktopBookEdition) {
         contentDir.resolve(it.fileName).normalize().takeIf { path -> path.parent == contentDir }?.toFile()
     }
     private var state: SyncManifest
@@ -116,7 +116,7 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
         if (generation != positionGeneration(id)) return
         val book = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return
         if (book.progress != expected || book.localLocation == location) return
-        val edition = io.github.haige120.cloudreader.core.reader.BookEdition.read(book.sourcePath.toFile()).token
+        val edition = desktopBookEdition(book.sourcePath.toFile()).token
         if (io.github.haige120.cloudreader.core.reader.ReadingPlace.decode(location, edition, expected) == null) return
         writeMetadata(book.copy(localLocation = location))
     }

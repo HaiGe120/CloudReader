@@ -254,6 +254,25 @@ class EpubReaderHostTest {
             })()
         """.trimIndent()) == "true"
         reader.await("Occurrence 58 must be visible and checkpointed") { reader.writes.isNotEmpty() && visible() }
+        fun checkPaint() = reader.await("Every selected line must have a visible highlight") {
+            reader.javascript("""
+                (() => {
+                  const range = window.cloudPassage?.range(${hit.place.offset}, ${hit.length});
+                  if (!range) return false;
+                  const found = window.CSS?.highlights?.get('cloudreader-match');
+                  if (found) return Array.from(found).some(match => match.toString() === range.toString());
+                  const rects = Array.from(range.getClientRects());
+                  const boxes = document.querySelectorAll('[data-cloudreader-highlight]');
+                  return rects.length > 0 && rects.length === boxes.length && rects.every((r, index) => {
+                    const box = boxes[index], paint = getComputedStyle(box), b = box.getBoundingClientRect();
+                    return paint.visibility === 'visible' && paint.opacity !== '0' &&
+                      paint.backgroundColor !== 'rgba(0, 0, 0, 0)' && paint.backgroundColor !== 'transparent' &&
+                      ['left','top','width','height'].every(k => Math.abs(r[k] - b[k]) < 2);
+                  });
+                })()
+            """.trimIndent()) == "true"
+        }
+        checkPaint()
         val (value, location) = reader.writes.last()
         assertEquals(hit.place, ReadingPlace.decode(location, reader.edition, value))
         assertTrue(value > .3)
@@ -261,6 +280,7 @@ class EpubReaderHostTest {
         reader.await("The selected passage must survive scrolling mode") {
             reader.javascript("scrollY>0 && document.scrollingElement.scrollHeight>innerHeight") == "true" && visible()
         }
+        checkPaint()
         assertEquals(1, reader.writes.size)
         reader.onMain { position.find.select(70); position.find.back() }
         reader.await("Back must supersede a pending jump and restore the opening") {

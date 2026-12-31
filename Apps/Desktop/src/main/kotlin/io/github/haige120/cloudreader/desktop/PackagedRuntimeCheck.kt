@@ -144,7 +144,7 @@ internal object PackagedRuntimeCheck {
                     var visible = false
                     while (System.nanoTime() < until) {
                         val book = repository.books().single()
-                        val edition = BookEdition.read(book.sourcePath.toFile()).token
+                        val edition = desktopBookEdition(book.sourcePath.toFile()).token
                         val anchor = ReadingPlace.decode(book.localLocation, edition, book.progress)
                         val anchored = book.lastOpenedAt != null && anchor != null && anchor.section == 0 && anchor.offset > 0
                         val generation = repository.positionGeneration(book.id)

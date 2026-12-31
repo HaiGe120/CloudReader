@@ -73,7 +73,7 @@ internal class ReflowDesktopHost(
     override val component: JComponent get() = panel
     private var web: WebView? = null
     private val portable = resumeReflowPosition(book.progress, publication.chapters.size)
-    private val edition = BookEdition.read(book.sourcePath.toFile()).token
+    private val edition = desktopBookEdition(book.sourcePath.toFile()).token
     private val savedPlace = ReadingPlace.decode(book.localLocation, edition, book.progress)
         ?.takeIf { it.section in publication.chapters.indices }
     private val local = book.localLocation?.split(':')?.takeIf { it.first() == "reflow" }

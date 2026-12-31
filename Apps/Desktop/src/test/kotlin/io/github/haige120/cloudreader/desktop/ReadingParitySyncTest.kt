@@ -5,6 +5,7 @@ import io.github.haige120.cloudreader.core.contract.SyncManifest
 import io.github.haige120.cloudreader.core.ports.RemoteObjectStore
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -156,11 +157,20 @@ class ReadingParitySyncTest {
             it.copy(book = it.book.copy(modifiedAt = base))
         }), emptyMap())
         repo.rename(book.id, "Edited")
+        val original = desktopBookEdition(book.sourcePath.toFile())
         val stamp = Files.getLastModifiedTime(book.sourcePath)
         val replacement = Files.readAllBytes(book.sourcePath).also { it[0] = 42 }
         val stage = Files.write(root.resolve("replacement.txt"), replacement)
-        Files.setLastModifiedTime(stage, stamp)
+        Files.getFileAttributeView(stage, BasicFileAttributeView::class.java).setTimes(stamp, null,
+            original.created.takeIf { System.getProperty("os.name").startsWith("Windows") })
         Files.move(stage, book.sourcePath, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        val current = desktopBookEdition(book.sourcePath.toFile())
+        assertEquals(original.size, current.size)
+        assertEquals(original.modified, current.modified)
+        if (System.getProperty("os.name").startsWith("Windows")) assertEquals(original.created, current.created)
+        assertNotEquals(original.key, current.key)
+        assertNotEquals(original.token, current.token)
+        assertEquals(current, desktopBookEdition(book.sourcePath.toFile()))
         val store = Store()
         repo.sync(store)
         assertArrayEquals(replacement, store.objects.getValue(SyncCodec.bookObjectName(book.portable())))

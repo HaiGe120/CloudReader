@@ -47,7 +47,7 @@ class LibraryRepository internal constructor(
     private val booksDir = (booksDirectory ?: File(appContext.filesDir, "CloudReader/Books")).apply { mkdirs() }
 
     internal val files = BookFiles { PdfTextLayer.metadata(appContext, it) }
-    private val edits = BookMetadataEdits(File(booksDir, ".metadata-edits"), ::fileFor)
+    private val edits = BookMetadataEdits(File(booksDir, ".metadata-edits"), source = ::fileFor)
     private val moves = MutableSharedFlow<BookRecord>(extraBufferCapacity = 16)
     internal val positionChanges = moves.asSharedFlow()
 

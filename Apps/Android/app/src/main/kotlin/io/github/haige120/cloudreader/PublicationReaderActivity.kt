@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.*
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
@@ -231,7 +232,10 @@ class PublicationReaderActivity:FragmentActivity(){
                         }},modifier=Modifier.fillMaxSize())
                     }
                     val find = finder
-                    if (find != null) FindInBookDialog(find)
+                    if (find != null) {
+                        BackHandler(enabled = find.active && !find.showing) { find.back() }
+                        FindInBookDialog(find)
+                    }
                     if (find?.active == true) MatchBar(find)
                     else if (controls) {
                         ReaderHeader(record.title, favorite, { finish() }, { askAboutBook(record) },

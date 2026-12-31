@@ -99,11 +99,36 @@ object PassageScript {
           // Highlights in older WebKit must not change text-node offsets or column flow.
           Array.from(r.getClientRects()).slice(0,100).forEach(rect=>{
             const box=document.createElementNS('http://www.w3.org/1999/xhtml','div');
-            box.style.cssText='pointer-events:none;position:absolute;z-index:10000;background:rgba(255,190,30,.48);left:'+
-              (rect.left+scrollX)+'px;top:'+(rect.top+scrollY)+'px;width:'+rect.width+'px;height:'+rect.height+'px';
-            document.documentElement.appendChild(box); boxes.push(box);
+            box.setAttribute('data-cloudreader-highlight','');
+            box.setAttribute('aria-hidden','true');
+            // Readium themes force transparent backgrounds and can offset the containing block.
+            const x=rect.left+scrollX,y=rect.top+scrollY;
+            box.style.cssText='pointer-events:none!important;position:absolute!important;z-index:10000!important;'+
+              'margin:0!important;padding:0!important;border:0!important;background-color:rgba(255,190,30,.48)!important;'+
+              'left:'+x+'px;top:'+y+'px;width:'+rect.width+'px;height:'+rect.height+'px';
+            document.documentElement.appendChild(box);boxes.push(box);
+            const actual=box.getBoundingClientRect();
+            box.style.left=(x+rect.left-actual.left)+'px';
+            box.style.top=(y+rect.top-actual.top)+'px';
           });
         }
+      }
+      // The overlay fallback must follow font loads and delayed pagination, just like a native range.
+      let frame=0;
+      function realign(){
+        if(!boxes.length || frame)return;
+        frame=requestAnimationFrame(()=>{
+          frame=0;
+          if(!boxes.length || !marked)return;
+          const rect=marked.getClientRects()[0],box=boxes[0].getBoundingClientRect();
+          if(!rect || ['left','top','width','height'].some(k=>Math.abs(rect[k]-box[k])>.75))mark(marked);
+        });
+      }
+      if(!window.CSS || !CSS.highlights || typeof Highlight==='undefined'){
+        if(window.ResizeObserver)new ResizeObserver(realign).observe(root);
+        document.fonts?.addEventListener?.('loadingdone',realign);
+        window.addEventListener('resize',realign);
+        window.addEventListener('scroll',realign,{passive:true});
       }
       window.cloudPassage={range,capture,context,mark,clear,size,refresh(){if(marked)mark(marked);}};
     })();

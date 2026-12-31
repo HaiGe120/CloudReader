@@ -16,10 +16,14 @@ import kotlinx.serialization.json.JsonObject
  * Device-only provenance for the single v1 book timestamp. No paths or extra
  * fields enter the manifest. A page turn invalidates the entry by revision.
  */
-class BookMetadataEdits(private val directory: File, private val source: (BookRecord) -> File?) {
+class BookMetadataEdits(
+    private val directory: File,
+    private val readEdition: (File) -> BookEdition = { BookEdition.read(it) },
+    private val source: (BookRecord) -> File?,
+) {
     // A replacement may keep the same record revision and even the same byte length and mtime.
     // Reuse the inexpensive file identity used by the device-only passage locator.
-    private fun edition(book: BookRecord) = runCatching { source(book)?.let { BookEdition.read(it).token } }.getOrNull()
+    private fun edition(book: BookRecord) = runCatching { source(book)?.let { readEdition(it).token } }.getOrNull()
 
     @Serializable
     private data class Edit(

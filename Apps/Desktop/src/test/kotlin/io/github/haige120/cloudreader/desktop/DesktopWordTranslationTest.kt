@@ -3,7 +3,6 @@ package io.github.haige120.cloudreader.desktop
 import androidx.compose.ui.awt.ComposePanel
 import com.sun.net.httpserver.HttpServer
 import io.github.haige120.cloudreader.core.reader.ReaderTranslation
-import io.github.haige120.cloudreader.core.reader.BookEdition
 import io.github.haige120.cloudreader.core.reader.ReadingPlace
 import javafx.application.Platform
 import javafx.embed.swing.JFXPanel
@@ -174,7 +173,7 @@ class DesktopWordTranslationTest {
             script("reader.turn(1)")
             val (progress, location) = requireNotNull(positions.poll(10, TimeUnit.SECONDS))
             assertTrue("An actual turn must still checkpoint", progress > 0)
-            val place = ReadingPlace.decode(location, BookEdition.read(file.toFile()).token, progress)
+            val place = ReadingPlace.decode(location, desktopBookEdition(file.toFile()).token, progress)
             assertTrue(requireNotNull(place).offset > 0)
         } finally {
             swing { window?.dispose() }

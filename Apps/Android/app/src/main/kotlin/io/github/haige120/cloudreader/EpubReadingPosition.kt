@@ -60,6 +60,7 @@ internal class EpubReadingPosition(
     private var movingUntil = 0L
     private var lastLocator: Locator? = null
     private var restoring = false
+    private var jumpGeneration = 0L
 
     private val legacy = location?.takeIf { it.startsWith("readium:") }?.let {
         runCatching { Locator.fromJSON(JSONObject(it.removePrefix("readium:"))) }.getOrNull()
@@ -183,6 +184,7 @@ internal class EpubReadingPosition(
     private fun jump(section: Int, fraction: Double, place: ReadingPlace?, length: Int, exact: Double?, save: Boolean) {
         val navigator = reader ?: return
         val target = locator(section, fraction) ?: return
+        val generation = ++jumpGeneration
         task?.cancel()
         restoring = true
         movingUntil = 0L
@@ -216,7 +218,7 @@ internal class EpubReadingPosition(
                     commit(ReadingPoint(exact, place), save)
                 }
             } finally {
-                restoring = false
+                if (generation == jumpGeneration) restoring = false
             }
         }
     }

@@ -7,7 +7,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 
-/** Source identity, including inode/change time on Unix and file creation time on Windows. */
+/** Source identity. The desktop adapter supplies the native file ID missing from Windows NIO. */
 data class BookEdition(
     val key: Any?, val size: Long, val modified: FileTime, val created: FileTime, val changed: FileTime?,
 ) {
@@ -30,15 +30,18 @@ data class BookEdition(
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
 /** Per-library, bounded cache. Only small derived values survive a read. */
-class BookFiles(private val pdfMetadata: (File) -> BookMetadata = { BookMetadata() }) {
+class BookFiles(
+    private val readEdition: (File) -> BookEdition = { BookEdition.read(it) },
+    private val pdfMetadata: (File) -> BookMetadata = { BookMetadata() },
+) {
     private data class Entry<T>(val edition: BookEdition, val value: T)
-    private class Cache<T> {
+    private inner class Cache<T> {
         private val values = LinkedHashMap<File, Entry<T>>(16, .75f, true)
         @Synchronized fun get(file: File, load: () -> T): T {
-            val edition = BookEdition.read(file)
+            val edition = readEdition(file)
             values[file]?.takeIf { it.edition == edition }?.let { return it.value }
             val result = load()
-            check(edition == BookEdition.read(file)) { "A book changed while being read. Try again." }
+            check(edition == readEdition(file)) { "A book changed while being read. Try again." }
             values[file] = Entry(edition, result)
             if (values.size > 256) values.remove(values.keys.first())
             return result
