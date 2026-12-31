@@ -30,7 +30,7 @@ data class BookEdition(
 private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
 /** Per-library, bounded cache. Only small derived values survive a read. */
-class BookFiles(private val pdfMetadata: (File) -> BookMetadata = { BookMetadata.readPdfInfo(it) }) {
+class BookFiles(private val pdfMetadata: (File) -> BookMetadata = { BookMetadata() }) {
     private data class Entry<T>(val edition: BookEdition, val value: T)
     private class Cache<T> {
         private val values = LinkedHashMap<File, Entry<T>>(16, .75f, true)

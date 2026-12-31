@@ -58,7 +58,7 @@ import java.util.zip.ZipOutputStream
 @OptIn(ExperimentalReadiumApi::class)
 @RunWith(AndroidJUnit4::class)
 class EpubReaderHostTest {
-    @Test fun longPressPublishesTheVisibleWordWithoutInvokingAMenuItem() = withReader { reader ->
+    private fun selectQuiet(reader: FixtureReader) {
         reader.await("The publication must finish applying its reading style") {
             reader.javascript("document.body.hasAttribute('data-cloudreader-applied')") == "true"
         }
@@ -84,6 +84,20 @@ class EpubReaderHostTest {
             val (text, anchor) = reader.highlight
             text.trim() == "quiet" && anchor != null && !anchor.isEmpty
         }
+    }
+
+    @Test fun nativeAskAiReceivesOnlyTheSelectedWordsAndAnInspectableExcerpt() = withReader { reader ->
+        selectQuiet(reader)
+        val page = JSONObject(requireNotNull(reader.javascript(EPUB_CONTEXT_SCRIPT)))
+        assertTrue(page.getString("nearby").contains("Passage 1. A quiet page"))
+        assertFalse(page.getString("nearby").contains("Passage 120."))
+        onView(withText("Ask AI")).inRoot(androidx.test.espresso.matcher.RootMatchers.isPlatformPopup()).perform(click())
+        reader.await("The native menu must pass the selected word to the draft") { reader.asked != null }
+        assertEquals("quiet", reader.asked)
+    }
+
+    @Test fun longPressPublishesTheVisibleWordWithoutInvokingAMenuItem() = withReader { reader ->
+        selectQuiet(reader)
         reader.javascript("getSelection().removeAllRanges(); true")
         reader.await("Deselecting must clear the automatic translation") { reader.highlight == ("" to null) }
     }
@@ -282,13 +296,13 @@ class EpubReaderHostTest {
                     reader.host = EpubReaderHost(
                         activity, chrome, R.id.epub_viewer_container,
                         onSettingChanged = { key, value -> reader.changes[key] = value },
-                        onLocatorChanged = {},
+                        onSelectedText = { reader.asked = it },
                         onHighlight = { text, anchor -> reader.highlight = text to anchor },
                     )
                     reader.edition = BookEdition.read(file).token
                     val positions = EpubReadingPosition(activity.lifecycleScope, publication, file, reader.edition,
                         EpubProgressMap.read(file), 0.0, null) { value, location -> reader.writes.add(value to location) }
-                    reader.host.attach(publication, positions.initialLocator, EpubReaderAppearance(theme = "light", layout = layout), positions)
+                    reader.host.attach(publication, EpubReaderAppearance(theme = "light", layout = layout), positions)
                 }
                 try {
                     reader.await("The real EPUB document must finish loading", 20_000) { reader.css().optInt("paragraphs") >= 80 }
@@ -311,6 +325,7 @@ class EpubReaderHostTest {
         lateinit var host: EpubReaderHost
         lateinit var edition: String
         val writes: MutableList<Pair<Double, String>> = Collections.synchronizedList(mutableListOf())
+        @Volatile var asked: String? = null
         @Volatile var highlight: Pair<String, Rect?> = "" to null
         val changes: MutableMap<String, String> = Collections.synchronizedMap(mutableMapOf())
 

@@ -19,6 +19,11 @@ import javafx.embed.swing.JFXPanel
 import javafx.scene.Scene
 import javafx.scene.paint.Color
 import javafx.scene.web.WebView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import netscape.javascript.JSObject
 import org.jsoup.Jsoup
@@ -108,6 +113,7 @@ internal class ReflowDesktopHost(
     private var loaded = false
     private val closed = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CloudReader excerpts").apply { isDaemon = true } }
+    private val excerptScope = CoroutineScope(SupervisorJob() + worker.asCoroutineDispatcher())
     val bridge = Bridge()
     private var selecting = false
     private var pendingTap: PauseTransition? = null
@@ -290,24 +296,17 @@ internal class ReflowDesktopHost(
         if (closed.get()) return@runLater
         val selected = highlighted()
         val nearby = web?.engine?.takeIf { loaded }?.executeScript("reader.nearby()")?.toString().orEmpty()
-        val previous = if (fraction == 0.0) publication.chapters.getOrNull(chapterIndex - 1) else null
-        val next = if (fraction >= .9999 || lastPage) publication.chapters.getOrNull(chapterIndex + 1) else null
-        worker.execute {
-            val context = listOfNotNull(
-                previous?.let { adjacentText(it.file, true) },
-                nearby.take(11_800),
-                next?.let { adjacentText(it.file, false) }
-            ).joinToString("\n\n")
+        val section = chapterIndex
+        val atStart = fraction == 0.0
+        val atEnd = fraction >= .9999 || lastPage
+        excerptScope.launch {
+            val context = find.index.context(section, nearby, atStart, atEnd)
             swing { callback(selected, context) }
         }
     }
-    private fun adjacentText(file: File, previous: Boolean): String? = runCatching {
-        val text = Jsoup.parse(file, "UTF-8").body().wholeText().trim().ifBlank { return null }
-        if (previous) "Previous chapter ending\n${text.takeLast(3000)}"
-        else "Next chapter opening\n${text.take(3000)}"
-    }.getOrNull()
     override fun close() {
         closed.set(true)
+        excerptScope.cancel()
         Platform.runLater { pendingTap?.stop(); worker.shutdownNow(); web?.engine?.load(null); panel.scene = null; web = null }
     }
     private var lastPage = false

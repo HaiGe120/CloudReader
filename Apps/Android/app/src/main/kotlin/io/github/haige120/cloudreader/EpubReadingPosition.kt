@@ -61,10 +61,11 @@ internal class EpubReadingPosition(
     private var lastLocator: Locator? = null
     private var restoring = false
 
-    val initialLocator: Locator? = location?.takeIf { it.startsWith("readium:") }?.let {
+    private val legacy = location?.takeIf { it.startsWith("readium:") }?.let {
         runCatching { Locator.fromJSON(JSONObject(it.removePrefix("readium:"))) }.getOrNull()
     }?.takeIf { byHref.containsKey(it.href.removeFragment().toString()) }
-        ?: locator(saved?.section ?: initial.first, initial.second)
+
+    val initialLocator: Locator? = legacy ?: locator(saved?.section ?: initial.first, initial.second)
 
     val find = FindInBookState(BookSearchIndex.epub(file, paths) { i ->
         val link = spine[i]
@@ -76,6 +77,11 @@ internal class EpubReadingPosition(
             activeLength = 0
             scope.launch { reader?.evaluateJavascript("window.cloudPassage?.clear()") }
         })
+
+    suspend fun context(locator: Locator?, visible: String, atStart: Boolean, atEnd: Boolean): String {
+        val section = sections[locator?.href?.removeFragment()?.toString()] ?: return visible
+        return find.index.context(section, visible, atStart, atEnd)
+    }
 
     private fun locator(section: Int, fraction: Double): Locator? {
         val link = spine.getOrNull(section) ?: return null
@@ -89,7 +95,9 @@ internal class EpubReadingPosition(
         scrolling = scroll
         if (reflowable) controls.setFind(find)
         updateNavigation()
-        if (saved != null || initial.second > 0.0) restore(point, save = false)
+        // Older Android editions stored Readium's byte-weighted coordinate and full locator.
+        // Keep the original page until real navigation replaces it with a v1 spine position.
+        if (legacy == null && (saved != null || initial.second > 0.0)) restore(point, save = false)
     }
 
     fun close() {
@@ -102,7 +110,7 @@ internal class EpubReadingPosition(
         scrolling = scroll
         // Readium preserves its own viewport when there is no more precise anchor. In
         // particular, a first layout must not snap a just-scrolled chapter back to zero.
-        if (!restoring && reflowable && (point.place != null || point.progress > 0)) {
+        if (!restoring && reflowable && (point.place != null || legacy == null && point.progress > 0)) {
             restore(point, save = false, length = activeLength)
         }
     }

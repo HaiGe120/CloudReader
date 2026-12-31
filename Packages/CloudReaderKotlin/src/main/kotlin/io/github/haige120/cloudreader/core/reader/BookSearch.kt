@@ -55,6 +55,24 @@ class BookSearchIndex(
         body
     }
 
+    /** Read only adjacent chapter edges when the visible viewport actually reaches a boundary. */
+    suspend fun context(section: Int, nearby: String, atStart: Boolean, atEnd: Boolean, pageLength: Int = 3000): String {
+        suspend fun edge(index: Int, last: Boolean): String? {
+            if (index !in 0 until count) return null
+            return try {
+                val excerpt = chapterEdge(text(index), last, pageLength.coerceIn(600, 4000))
+                if (excerpt.isBlank()) null else if (last) "Previous chapter ending (excerpt)\n$excerpt"
+                    else "Next chapter opening (excerpt)\n$excerpt"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+        }
+        val previous = if (atStart) edge(section - 1, true) else null
+        val next = if (atEnd) edge(section + 1, false) else null
+        return listOfNotNull(nearby.take(9300).dropLastWhile(Char::isHighSurrogate), previous, next)
+            .filter(String::isNotBlank).joinToString("\n\n").take(18_000).dropLastWhile(Char::isHighSurrogate)
+    }
+
     suspend fun search(input: String, limit: Int = 100): SearchResults {
         if (input.isBlank() || limit <= 0) return SearchResults()
         val pattern = spaces.split(input.trim()).joinToString("""[\s\p{Z}]++""") { Regex.escape(it) }
@@ -91,6 +109,15 @@ class BookSearchIndex(
     }
 
     companion object {
+        /** Include up to 512 more UTF-16 units from a paragraph split across the final page. */
+        internal fun chapterEdge(text: String, last: Boolean, limit: Int): String {
+            val body = text.trim()
+            if (!last) return body.take(limit).dropLastWhile(Char::isHighSurrogate)
+            val start = (body.length - limit).coerceAtLeast(0)
+            val paragraph = body.lastIndexOf('\n', start - 1) + 1
+            return body.substring(maxOf(paragraph, start - 512)).dropWhile(Char::isLowSurrogate)
+        }
+
         private const val MAX_UNITS = 6 * 1024 * 1024
         private val spaces = Regex("""[\s\p{Z}]+""")
         fun text(text: String) = BookSearchIndex(1, { "Text" }) { text }

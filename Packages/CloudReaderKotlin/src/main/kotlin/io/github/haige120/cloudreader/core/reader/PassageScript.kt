@@ -60,6 +60,24 @@ object PassageScript {
         }
         return null;
       }
+      // Context stays in the open reader until the user chooses Ask AI.
+      function context(){
+        const root=document.scrollingElement||document.documentElement;
+        const vertical=root.scrollHeight-viewHeight(),horizontal=root.scrollWidth-viewWidth();
+        const atStart=Math.abs(scrollX)<2 && scrollY<2;
+        const atEnd=horizontal-Math.abs(scrollX)<3 && vertical-scrollY<3;
+        const anchor=atStart?0:(capture()?.offset||0);
+        const start=Math.max(0,anchor-3000),end=anchor+6000;
+        let excerpt='',previousEnd=start;
+        for(const row of rows){
+          if(row.start>=end)break;
+          if(row.start+row.node.length<=start)continue;
+          if(row.start>previousEnd)excerpt+='\n';
+          excerpt+=row.node.data.slice(Math.max(0,start-row.start),end-row.start);
+          previousEnd=row.start+row.node.length;
+        }
+        return {nearby:excerpt.trim(),atStart,atEnd};
+      }
       let marked=null,boxes=[];
       function clear(){
         marked=null;
@@ -87,7 +105,7 @@ object PassageScript {
           });
         }
       }
-      window.cloudPassage={range,capture,mark,clear,size,refresh(){if(marked)mark(marked);}};
+      window.cloudPassage={range,capture,context,mark,clear,size,refresh(){if(marked)mark(marked);}};
     })();
     """.trimIndent()
 }

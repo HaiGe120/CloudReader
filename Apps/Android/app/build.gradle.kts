@@ -84,6 +84,9 @@ dependencies {
     implementation("org.readium.kotlin-toolkit:readium-navigator:3.4.0")
     implementation("androidx.pdf:pdf-viewer:1.0.0-beta01")
     implementation("androidx.pdf:pdf-viewer-fragment:1.0.0-beta01")
+    // Read document metadata and embedded text on devices below Android S extension 13.
+    // Keep the app's existing provider, without PDFBox's optional signing dependencies.
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0") { isTransitive = false }
     implementation("androidx.fragment:fragment-ktx:1.8.9")
 
     testImplementation("junit:junit:4.13.2")

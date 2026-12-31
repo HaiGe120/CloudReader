@@ -116,10 +116,11 @@ class ReadingExperienceTest {
         assertEquals(BookMetadata("小河", "李明"), BookMetadata.read(text, "txt"))
         text.writeText("Just a title?\nAuthor: Unknown author")
         assertEquals(BookMetadata(), BookMetadata.read(text, "txt"))
-        val pdf = tmp.newFile("info.pdf").apply { writeText("""%PDF-1.7
-            3 0 obj << /Title (The \(fjord\)) /Author <FEFF674E660E> /Subject (A trip) >> endobj
-            trailer << /Info 3 0 R >>""") }
-        assertEquals(BookMetadata("The (fjord)", "李明", "A trip"), BookMetadata.read(pdf, "pdf"))
+        val pdf = tmp.newFile("info.pdf")
+        assertEquals(BookMetadata("The (fjord)", "李明", "A trip"), BookMetadata.read(pdf, "pdf") {
+            BookMetadata("  The (fjord) ", "李明", "A   trip")
+        })
+        assertEquals(BookMetadata(), BookMetadata.read(pdf, "pdf") { throw java.io.IOException("Unreadable PDF") })
     }
 
     @Test fun shelfCombinesFiltersWithFoldedTitleAndAuthorTerms() {
@@ -200,6 +201,22 @@ class ReadingExperienceTest {
         assertEquals(2L, cache.digestReads)
         assertEquals("Pink", cache.metadata(path.toFile(), "txt").author)
         assertNull(ReadingPlace.decode(encoded, BookEdition.read(path.toFile()).token, .25))
+    }
+
+    @Test fun adjacentChapterContextCompletesOnlyTheSplitParagraphAndSkipsUnreadableEdges() = runBlocking {
+        val previous = "Unrelated\nBeginning of paragraph " + "word ".repeat(125)
+        val index = BookSearchIndex(3, { "Section $it" }) {
+            when (it) {
+                0 -> previous
+                1 -> "Reading here"
+                else -> error("unavailable")
+            }
+        }
+        val context = index.context(1, "Reading here", true, true, 600)
+        assertTrue("Retain the start of the split paragraph", context.contains("Beginning of paragraph"))
+        assertFalse(context.contains("Unrelated"))
+        assertEquals("Reading here", index.context(1, "Reading here", false, false))
+        assertEquals(1112, BookSearchIndex.chapterEdge("a".repeat(2000), true, 600).length)
     }
 
     @Test fun deviceOnlyMetadataSurvivesPublishEchoRetryAndRestartUntilARealMove() {

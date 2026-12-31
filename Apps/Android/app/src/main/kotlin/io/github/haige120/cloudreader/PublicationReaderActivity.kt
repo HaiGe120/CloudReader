@@ -306,12 +306,22 @@ class PublicationReaderActivity:FragmentActivity(){
             finish()
             return
         }
-        view.evaluateJavascript("[String(getSelection()).slice(0,18000), reader.nearby()]") { value ->
-            if (web !== view || isFinishing) return@evaluateJavascript
+        val section = chapter
+        val index = finder?.index
+        view.evaluateJavascript("[String(getSelection()).slice(0,18000), cloudPassage.context()]") { value ->
+            if (web !== view || isFinishing || invalidated || chapter != section) return@evaluateJavascript
             val data = runCatching { org.json.JSONArray(value) }.getOrNull()
-            setResult(RESULT_OK, result.putExtra(PdfReaderActivity.EXTRA_SELECTED_TEXT, data?.optString(0))
-                .putExtra("nearby_text", data?.optString(1)))
-            finish()
+            val page = data?.optJSONObject(1)
+            val text = page?.optString("nearby").orEmpty()
+            lifecycleScope.launch {
+                val nearby = withContext(Dispatchers.IO) {
+                    index?.context(section, text, page?.optBoolean("atStart") == true, page?.optBoolean("atEnd") == true) ?: text
+                }
+                if (web !== view || isFinishing || invalidated || chapter != section) return@launch
+                setResult(RESULT_OK, result.putExtra(PdfReaderActivity.EXTRA_SELECTED_TEXT, data?.optString(0))
+                    .putExtra("nearby_text", nearby))
+                finish()
+            }
         }
     }
 

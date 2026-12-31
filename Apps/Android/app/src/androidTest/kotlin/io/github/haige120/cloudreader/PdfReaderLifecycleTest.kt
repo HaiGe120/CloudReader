@@ -3,6 +3,9 @@ package io.github.haige120.cloudreader
 import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
+import androidx.lifecycle.lifecycleScope
+import io.github.haige120.cloudreader.core.reader.ReadingPlace
+import io.github.haige120.cloudreader.core.reader.ReadingPoint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Bundle
@@ -50,6 +53,7 @@ class PdfReaderLifecycleTest {
                 }
                 awaitRendered(scenario, uri, contentLoaded)
                 if (needsPdfWordLookup()) checkWordLookup(scenario)
+                checkBookSearch(scenario)
                 scenario.onActivity { activity ->
                     val manager = activity.supportFragmentManager
                     val original = requireNotNull(manager.findFragmentByTag(PDF_TAG))
@@ -72,6 +76,43 @@ class PdfReaderLifecycleTest {
     }
 
     @OptIn(ExperimentalPdfApi::class)
+    private fun checkBookSearch(scenario: ActivityScenario<EpubReaderActivity>) {
+        lateinit var search: PdfBookSearch
+        lateinit var view: PdfView
+        var restored: Double? = null
+        scenario.onActivity { activity ->
+            val fragment = requireNotNull(activity.supportFragmentManager.findFragmentByTag(PDF_TAG))
+            view = requireNotNull(fragment.view?.let(::findPdfView))
+            val doc = requireNotNull(view.pdfDocument)
+            search = PdfBookSearch(activity.lifecycleScope, view, doc,
+                { ReadingPoint(.01, ReadingPlace(0, 0)) },
+                { page, progress -> restored = progress; view.scrollToPage(page) })
+        }
+        val results = runBlocking { search.find.index.search("isolated PDF page 3") }
+        assertEquals("Page 3", results.matches.single().sectionTitle)
+        val boxes = runBlocking { search.matchBounds(results.matches.single()) }
+        assertTrue("At least one highlight must overlap the phrase on page 3",
+            boxes.any { it.intersects(100f, 60f, 300f, 85f) })
+        fun awaitPage(page: Int) {
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var reached = false
+            while (!reached && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity {
+                    reached = page in view.firstVisiblePage until (view.firstVisiblePage + view.visiblePagesCount)
+                }
+                if (!reached) SystemClock.sleep(60)
+            }
+            assertTrue("The PDF viewport should show page ${page + 1}", reached)
+        }
+        scenario.onActivity { search.find.select(0, results) }
+        awaitPage(2)
+        scenario.onActivity { search.find.back() }
+        awaitPage(0)
+        assertEquals(.01, restored)
+        search.close()
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
     private fun checkWordLookup(scenario: ActivityScenario<EpubReaderActivity>) {
         lateinit var document: androidx.pdf.PdfDocument
         scenario.onActivity { activity ->
@@ -86,6 +127,30 @@ class PdfReaderLifecycleTest {
             assertTrue(hit.bounds.contains(x, 73f))
             // Nearby words in the same raster tile must not be selected on a blank press.
             assertEquals(null, pdfWordAt(document, PdfPoint(0, x, 105f)))
+        }
+    }
+
+    @Test fun pdfInfoIsReadWithoutChangingTheOriginalAndBlankPagesHaveNoText() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File.createTempFile("pdf-info-", ".pdf", context.cacheDir)
+        try {
+            com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context)
+            com.tom_roush.pdfbox.pdmodel.PDDocument().use { pdf ->
+                pdf.documentInformation.title = "The (fjord)"
+                pdf.documentInformation.author = "李明"
+                pdf.documentInformation.subject = "A trip"
+                pdf.addPage(com.tom_roush.pdfbox.pdmodel.PDPage())
+                pdf.save(file)
+            }
+            val original = file.readBytes()
+            val info = PdfTextLayer.metadata(context, file)
+            assertEquals("The (fjord)", info.title)
+            assertEquals("李明", info.author)
+            assertEquals("A trip", info.summary)
+            PdfTextLayer(context, file).use { assertTrue(it.text(0).isBlank()) }
+            org.junit.Assert.assertArrayEquals(original, file.readBytes())
+        } finally {
+            file.delete()
         }
     }
 

@@ -1,6 +1,7 @@
 package io.github.haige120.cloudreader.data
 
 import android.content.Context
+import io.github.haige120.cloudreader.PdfTextLayer
 import io.github.haige120.cloudreader.core.application.BookMetadataEdits
 import io.github.haige120.cloudreader.core.application.nextBookRevision
 import io.github.haige120.cloudreader.core.reader.BookFiles
@@ -45,7 +46,7 @@ class LibraryRepository internal constructor(
     private val appContext = context.applicationContext
     private val booksDir = (booksDirectory ?: File(appContext.filesDir, "CloudReader/Books")).apply { mkdirs() }
 
-    internal val files = BookFiles()
+    internal val files = BookFiles { PdfTextLayer.metadata(appContext, it) }
     private val edits = BookMetadataEdits(File(booksDir, ".metadata-edits"))
     private val moves = MutableSharedFlow<BookRecord>(extraBufferCapacity = 16)
     internal val positionChanges = moves.asSharedFlow()

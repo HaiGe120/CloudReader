@@ -32,7 +32,12 @@ object ReflowScript {
  };
  // A resize callback arrives after the browser has already rewrapped the text.
  // Keep the passage that was reported before that resize until the reader moves.
- let passage=null, restoredY=null;
+ let passage=null, restoredY=null, changingLayout=false;
+ // Switching from columns to scrolling first resets the old horizontal offset.
+ // WebKit can deliver that scroll before the new passage is restored.
+ const userInput=()=>{changingLayout=false;};
+ for(const event of ['wheel','mousedown','touchmove','keydown'])
+    addEventListener(event,userInput,{capture:true,passive:true});
  const currentPassage=()=>{
     if(passage===null)passage=(mode==='SCROLL'?scrollY:scrollX)===0?0:textAnchor();
     return passage;
@@ -94,7 +99,7 @@ object ReflowScript {
     const pages=mode==='SCROLL'?Math.max(1,Math.ceil(scrollElement().scrollHeight/viewHeight())):pageCount;
     const physical=mode==='SCROLL'?Math.floor(scrollY/viewHeight())+1:Math.round(scrollX/stride)*columns+1;
     nativeReader.location(Math.max(0,Math.min(1,progress())),Math.min(physical,pages),pages,currentPassage(),relativeY,moved);
-    moved=false;
+    moved=false;changingLayout=false;
  },150);};
  const showFragment=id=>{
     moved=true;
@@ -110,17 +115,13 @@ object ReflowScript {
  const applyPending=()=>{if(!pendingRestore||!configured||viewWidth()<=0||viewHeight()<=0)return;document.body.getBoundingClientRect();const target=pendingRestore;pendingRestore=null;passage=null;restoredY=null;if(target.fragment!==undefined)showFragment(target.fragment);else if(target.anchor!==undefined)restoreAnchor(target.anchor,target.y,target.length);else{if(mode==='SCROLL'){scrollTo(0,target.fraction*extent());restoredY=scrollY;}else scrollTo(Math.min(extent(),Math.round(target.fraction*extent()/stride)*stride),0);report();}};
  window.reader={
  restoreFragment(fragment){restoreEpoch++;pendingRestore={fragment};requestAnimationFrame(applyPending);},
- nearby(){
-    const anchor=map.capture()?.offset||0;
-    const text=document.body.textContent;
-    return text.slice(Math.max(0,anchor-3000),anchor+6000).trim();
- },
+ nearby(){return map.context().nearby;},
  restoreSource(offset,y=0,length=0){
     restoreEpoch++;pendingRestore={anchor:!length && beginsChapter(offset)?0:Math.max(0,offset),y,length};
     requestAnimationFrame(applyPending);
  },
  clearMatch(){map.clear();},
- configure(size,font,bg,fg,layout){const epoch=++configEpoch,restoration=restoreEpoch,target=pendingRestore;const hadConfig=configured;const anchor=hadConfig?currentPassage():0,keepY=relativeY;configured=true;lastConfig=[size,font,bg,fg,layout];mode=layout;columns=layout==='SPREAD'&&viewWidth()>=700?2:1;stride=viewWidth()+gap;
+ configure(size,font,bg,fg,layout){changingLayout=true;const epoch=++configEpoch,restoration=restoreEpoch,target=pendingRestore;const hadConfig=configured;const anchor=hadConfig?currentPassage():0,keepY=relativeY;configured=true;lastConfig=[size,font,bg,fg,layout];mode=layout;columns=layout==='SPREAD'&&viewWidth()>=700?2:1;stride=viewWidth()+gap;
  const margin=Math.max(22,Math.min(42,viewWidth()*.045));
  let style=document.getElementById('reader-style');if(!style){style=document.createElementNS('http://www.w3.org/1999/xhtml','style');style.id='reader-style';document.head.appendChild(style);}
  style.textContent=typography+'html,body{margin:0;background:'+bg+';color:'+fg+';font:'+size+'px/1.5 '+font+';overflow-wrap:anywhere;}'+
@@ -131,7 +132,7 @@ object ReflowScript {
  turn(direction){const current=mode==='SCROLL'?scrollY:scrollX;const amount=mode==='SCROLL'?viewHeight()*.85:stride;const target=Math.max(0,Math.min(extent(),current+direction*amount));if(Math.abs(target-current)<2){nativeReader.boundary(direction);return;}moved=true;passage=null;restoredY=null;if(mode==='SCROLL')scrollTo(0,target);else scrollTo(target,0);report();}
  };
  addEventListener('scroll',()=>{
-    if(mode==='SCROLL' && scrollY!==restoredY && !pendingRestore){passage=null;restoredY=null;moved=true;}
+    if(mode==='SCROLL' && scrollY!==restoredY && !changingLayout && !pendingRestore){passage=null;restoredY=null;moved=true;}
     report();
  },{passive:true});
  addEventListener('resize',()=>{if(lastConfig)reader.configure(...lastConfig);});

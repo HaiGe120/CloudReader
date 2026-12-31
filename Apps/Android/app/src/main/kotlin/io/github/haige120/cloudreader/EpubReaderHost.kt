@@ -24,9 +24,7 @@ import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.navigator.util.DirectionalNavigationAdapter
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Layout
-import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Link
-import org.readium.r2.shared.publication.services.locateProgression
 import org.readium.r2.shared.publication.Publication
 
 /** Native reader wiring, with storage callbacks injected for isolated real-publication tests. */
@@ -36,7 +34,6 @@ internal class EpubReaderHost(
     private val chrome: NativeReaderChrome,
     private val containerId: Int,
     private val onSettingChanged: suspend (String, String) -> Unit,
-    private val onLocatorChanged: suspend (Locator) -> Unit,
     private val onSelectedText: (String) -> Unit = {},
     private val appAppearance: String = "system",
     onHighlight: (String, android.graphics.Rect?) -> Unit = { text, anchor ->
@@ -50,20 +47,18 @@ internal class EpubReaderHost(
     internal var positions: EpubReadingPosition? = null
         private set
     private var locatorJob: Job? = null
-    private var seekJob: Job? = null
     private var contentsDialog: Dialog? = null
     private var appearanceDialog: Dialog? = null
     private val settingsMutex = Mutex()
     private var closed = false
     private val selection = WebSelectionObserver(activity, { navigator?.publicationView }, onHighlight)
 
-    fun attach(publication: Publication, initialLocator: Locator?, appearance: EpubReaderAppearance,
-               positions: EpubReadingPosition? = null) {
+    fun attach(publication: Publication, appearance: EpubReaderAppearance, positions: EpubReadingPosition) {
         this.positions = positions
         check(navigator == null && !closed)
         this.appearance = appearance
         val factory = EpubNavigatorFactory(publication).createFragmentFactory(
-            initialLocator = initialLocator,
+            initialLocator = positions.initialLocator,
             initialPreferences = appearance.toReadiumPreferences(systemDark(), wideScreen()),
             paginationListener = object : EpubNavigatorFragment.PaginationListener {
                 override fun onPageLoaded() {
@@ -120,14 +115,14 @@ internal class EpubReaderHost(
         }
         val reader = activity.supportFragmentManager.findFragmentByTag(NAVIGATOR_TAG) as EpubNavigatorFragment
         navigator = reader
-        positions?.attach(reader, chrome, appearance.layout == "scroll")
+        positions.attach(reader, chrome, appearance.layout == "scroll")
         // Readium handles links and selections before dispatching unhandled publication taps.
         reader.addInputListener(object : InputListener {
             override fun onTap(event: TapEvent): Boolean {
                 val surface = reader.publicationView
                 if (this@EpubReaderHost.appearance.layout != "scroll" &&
                     !isReaderChromeCenterTap(event.point.x, surface.width)) {
-                    positions?.userMovement()
+                    positions.userMovement()
                     return false
                 }
                 chrome.toggleControls()
@@ -155,32 +150,14 @@ internal class EpubReaderHost(
                     byHref[chapter]?.let { index ->
                         val title = titles[chapter]?.title ?: readingOrder[index].title
                         chrome.setChapter(title?.takeIf(String::isNotBlank) ?: "Contents", index, readingOrder.size) {
-                            seekJob?.cancel()
-                            positions?.find?.dismiss()
-                            positions?.userMovement()
+                            positions.find.dismiss()
+                            positions.userMovement()
                             reader.go(readingOrder[it], false)
                         }
                     }
                     normalizeChapter(publication)
                 }
-                if (positions != null) {
-                    positions.onLocator(locator)
-                    onLocatorChanged(locator)
-                    return@collect
-                }
-                val progress = locator.locations.totalProgression ?: locator.locations.progression ?: 0.0
-                chrome.setNavigation(progress, canPrevious = progress > 0, canNext = progress < 1,
-                    onTurn = { if (it > 0) reader.goForward(true) else reader.goBackward(true) },
-                    onSeek = { value ->
-                        seekJob?.cancel()
-                        seekJob = activity.lifecycleScope.launch {
-                            val target = publication.locateProgression(value)
-                            if (!closed && (target == null || !reader.go(target, false))) {
-                                Toast.makeText(activity, "Could not open that position.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    })
-                onLocatorChanged(locator)
+                positions.onLocator(locator)
             }
         }
     }
@@ -215,7 +192,6 @@ internal class EpubReaderHost(
         contentsDialog = AlertDialog.Builder(activity)
             .setTitle("Table of contents")
             .setSingleChoiceItems(entries.map { it.second }.toTypedArray(), selected) { dialog, index ->
-                seekJob?.cancel()
                 positions?.find?.dismiss()
                 positions?.userMovement()
                 if (reader.go(entries[index].first, false)) dialog.dismiss()
@@ -260,7 +236,6 @@ internal class EpubReaderHost(
         positions?.close()
         positions = null
         selection.stop()
-        seekJob?.cancel()
         contentsDialog?.dismiss()
         contentsDialog = null
         appearanceDialog?.dismiss()

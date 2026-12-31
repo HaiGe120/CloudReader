@@ -57,9 +57,7 @@ class PdfReaderActivity : FragmentActivity() {
     private var committed = 0.0
     private var fingerScrolling = false
     private var invalidated = false
-    private var searchJob: Job? = null
-    internal var finder: FindInBookState? = null
-        private set
+    private var search: PdfBookSearch? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState?.takeUnless { it.getBoolean("pdf.invalidated") })
@@ -81,7 +79,7 @@ class PdfReaderActivity : FragmentActivity() {
         val id = intent.getStringExtra(EXTRA_BOOK_ID) ?: run { finish(); return }
         followRemoteMoves(id) {
             invalidated = true
-            searchJob?.cancel()
+            search?.cancelScroll()
         }
         lifecycleScope.launch {
             val resolved = (application as CloudReaderApp).database.libraryDao().book(id)?.toDomain()
@@ -181,7 +179,7 @@ class PdfReaderActivity : FragmentActivity() {
         val count = view.pdfDocument?.pageCount?.takeIf { it > 0 } ?: return
         val range = pdfPageRange(page, count, view.pagesPerRow)
         fingerScrolling = false
-        searchJob?.cancel()
+        search?.cancelScroll()
         view.scrollToPage(range.first)
         checkpoint(range.first, exact ?: range.progress)
     }
@@ -189,52 +187,12 @@ class PdfReaderActivity : FragmentActivity() {
     @OptIn(ExperimentalPdfApi::class)
     internal fun bindSearch(document: PdfDocument) {
         val view = documentView ?: return
-        val index = BookSearchIndex(document.pageCount, { "Page ${it + 1}" }) { page ->
-            document.getPageContent(page)?.textContents.orEmpty().joinToString("\n") { it.text }
-        }
-        var origin: PdfPoint? = null
-        val state = FindInBookState(index, capture = {
-            origin = view.viewToPdfPoint(view.width / 2f, view.height / 2f)
-            ReadingPoint(committed, ReadingPlace(visiblePage, 0))
-        }, visit = { hit ->
-            val page = hit.place.section
-            showPage(view, page)
-            view.setHighlights(emptyList())
-            searchJob = lifecycleScope.launch {
-                val boxes = withContext(Dispatchers.IO) { matchBounds(document, hit) }
-                if (view !== documentView || boxes.isEmpty() || invalidated) return@launch
-                view.setHighlights(boxes.map { Highlight(PdfRect(page, it), 0x80ffbf26.toInt()) })
-                val first = boxes.first()
-                view.scrollToPosition(PdfPoint(page, first.centerX(), first.centerY()))
-            }
-        }, restore = { point ->
-            showPage(view, point.place?.section ?: 0, point.progress)
-            origin?.let { view.scrollToPosition(it) }
-        }, clear = {
-            searchJob?.cancel()
-            if (view === documentView) view.setHighlights(emptyList())
-        })
-        finder = state
-        chrome.setFind(state)
-    }
-
-    @OptIn(ExperimentalPdfApi::class)
-    private suspend fun matchBounds(document: PdfDocument, hit: BookMatch): List<RectF> {
-        val page = hit.place.section
-        try {
-            // A provider may insert line breaks into the extracted text. Prefer a whole-phrase
-            // highlight, then locate the first word if its literal search cannot span lines.
-            for (phrase in listOf(hit.match, hit.match.substringBefore(' ')).distinct()) {
-                val matches = document.searchDocument(phrase, page..page)[page].orEmpty()
-                val best = matches.minByOrNull { kotlin.math.abs(it.textStartIndex - hit.place.offset) }
-                if (best != null) return best.bounds
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Some text layers provide page content without glyph bounds. The page is still readable.
-        }
-        return emptyList()
+        discardSearch()
+        val controller = PdfBookSearch(lifecycleScope, view, document,
+            capture = { ReadingPoint(committed, ReadingPlace(visiblePage, 0)) },
+            navigate = { page, exact -> showPage(view, page, exact) })
+        search = controller
+        chrome.setFind(controller.find)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -247,7 +205,7 @@ class PdfReaderActivity : FragmentActivity() {
             if (touchOnOverlay) return super.dispatchTouchEvent(event)
             if (event.actionMasked == MotionEvent.ACTION_MOVE && chrome.containsContentPoint(event.rawX, event.rawY)) {
                 fingerScrolling = true
-                searchJob?.cancel()
+                search?.cancelScroll()
             }
             wordLookup?.observe(event, event.actionMasked == MotionEvent.ACTION_DOWN && chrome.containsContentPoint(event.rawX, event.rawY))
             contentTaps.observe(event)
@@ -271,11 +229,17 @@ class PdfReaderActivity : FragmentActivity() {
         applyAppearance()
     }
 
+    private fun discardSearch() {
+        val old = search ?: return
+        search = null
+        old.cancelScroll()
+        (application as CloudReaderApp).applicationScope.launch { old.close() }
+    }
+
     internal fun onPdfViewDestroyed() {
         wordLookup?.clear()
         wordLookup = null
-        searchJob?.cancel()
-        finder = null
+        discardSearch()
         documentView = null
         totalPages = 0
         onSelection(null)
@@ -290,21 +254,16 @@ class PdfReaderActivity : FragmentActivity() {
             chrome.setTranslateAction(selectedText.isNotBlank()) { WordTranslation.show(this, selectedText) }
             chrome.setSelectionAction(true) {
                 val document = documentView?.pdfDocument
+                val controller = search
                 val selection = selectedText
                 val page = visiblePage
                 val lastPage = if (totalPages > 0) pdfPageRange(page, totalPages, documentView?.pagesPerRow ?: 1).last else page
                 lifecycleScope.launch {
-                    val nearby = if (document == null) null else kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val nearby = if (document == null || controller == null) null else kotlinx.coroutines.withContext(Dispatchers.IO) {
                         runCatching { buildString {
                             for (index in maxOf(0, page - 1)..minOf(document.pageCount - 1, lastPage + 1)) {
-                                val lines = document.getPageContent(index)?.textContents.orEmpty()
-                                var remaining = if (page == lastPage) 6000 else 4500
-                                for (line in lines) {
-                                    val part = line.text.take(remaining)
-                                    append(part).append(' ')
-                                    remaining -= part.length + 1
-                                    if (remaining <= 0) break
-                                }
+                                val limit = if (page == lastPage) 6000 else 4500
+                                append(controller.pageText(index).take(limit)).append('\n')
                             }
                         }.take(18_000) }.getOrNull()
                     }
@@ -348,7 +307,7 @@ class PdfReaderActivity : FragmentActivity() {
             val description = if (range.first == range.last) "Page ${range.first + 1}" else "Pages ${range.first + 1} to ${range.last + 1}"
             chrome.setProgress(range.label, "$description of ${range.count}")
             chrome.setNavigation(range.progress, range.first > 0, range.last + 1 < range.count, ::turnPage) {
-                finder?.dismiss()
+                search?.find?.dismiss()
                 showPage(viewer, seekPdfPage(it, range.count, viewer.pagesPerRow))
             }
         }
@@ -500,5 +459,75 @@ class CloudPdfFragment : PdfViewerFragment() {
             }
         }
         (activity as? PdfReaderActivity)?.extractContext(document, bookID)
+    }
+}
+
+/** The native view owns PDF coordinates, including rotation and facing-page transforms. */
+@OptIn(ExperimentalPdfApi::class)
+internal class PdfBookSearch(
+    scope: kotlinx.coroutines.CoroutineScope,
+    view: PdfView,
+    private val document: PdfDocument,
+    capture: () -> ReadingPoint,
+    navigate: (Int, Double?) -> Unit,
+) {
+    private val fallback = if (needsPdfWordLookup() && document.uri.scheme == "file")
+        document.uri.path?.let { PdfTextLayer(view.context.applicationContext, File(it)) }
+    else null
+    val find: FindInBookState
+    private var searchJob: Job? = null
+
+    init {
+        val index = BookSearchIndex(document.pageCount, { "Page ${it + 1}" }, ::pageText)
+        var origin: PdfPoint? = null
+        find = FindInBookState(index, capture = {
+            origin = view.viewToPdfPoint(view.width / 2f, view.height / 2f)
+            capture()
+        }, visit = { hit ->
+            val page = hit.place.section
+            navigate(page, null)
+            view.setHighlights(emptyList())
+            searchJob?.cancel()
+            searchJob = scope.launch {
+                val boxes = withContext(Dispatchers.IO) { matchBounds(hit) }
+                if (view.pdfDocument !== document || boxes.isEmpty()) return@launch
+                view.setHighlights(boxes.map { Highlight(PdfRect(page, it), 0x80ffbf26.toInt()) })
+                val first = boxes.first()
+                view.scrollToPosition(PdfPoint(page, first.centerX(), first.centerY()))
+            }
+        }, restore = { point ->
+            navigate(point.place?.section ?: 0, point.progress)
+            origin?.let { view.scrollToPosition(it) }
+        }, clear = {
+            searchJob?.cancel()
+            if (view.pdfDocument === document) view.setHighlights(emptyList())
+        })
+    }
+
+    fun cancelScroll() { searchJob?.cancel() }
+
+    @OptIn(ExperimentalPdfApi::class)
+    suspend fun pageText(page: Int): String = fallback?.text(page)
+        ?: document.getPageContent(page)?.textContents.orEmpty().joinToString("\n") { it.text }
+
+    fun close() { fallback?.close() }
+
+    internal suspend fun matchBounds(hit: BookMatch): List<RectF> {
+        val page = hit.place.section
+        try {
+            if (fallback != null) return fallback.bounds(hit)
+            // A provider may insert line breaks into the extracted text. Prefer a whole-phrase
+            // highlight, then locate the first word if its literal search cannot span lines.
+            for (phrase in listOf(hit.match, hit.match.substringBefore(' ')).distinct()) {
+                val matches = document.searchDocument(phrase, page..page)[page].orEmpty()
+                val best = matches.minByOrNull { kotlin.math.abs(it.textStartIndex - hit.place.offset) }
+                if (best != null) return best.bounds
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Some text layers provide page content without glyph bounds. The page is still readable.
+        }
+        return emptyList()
     }
 }

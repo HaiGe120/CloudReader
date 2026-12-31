@@ -326,6 +326,7 @@ com.squareup:kotlinpoet-jvm:2.0.0=_agp_internal_debug_kspClasspath,kspDebugKotli
 com.squareup:kotlinpoet:2.0.0=_agp_internal_debug_kspClasspath,kspDebugKotlinProcessorClasspath
 com.sun.istack:istack-commons-runtime:3.0.8=androidLintTool
 com.sun.xml.fastinfoset:FastInfoset:1.2.16=androidLintTool
+com.tom-roush:pdfbox-android:2.0.27.0=debugAndroidTestCompileClasspath,debugCompileClasspath,debugLintChecksClasspath,debugRuntimeClasspath,debugUnitTestCompileClasspath,debugUnitTestRuntimeClasspath
 commons-codec:commons-codec:1.15=_agp_internal_debug_kspClasspath,kspDebugKotlinProcessorClasspath
 commons-codec:commons-codec:1.17.1=androidLintTool
 commons-io:commons-io:2.16.1=androidLintTool

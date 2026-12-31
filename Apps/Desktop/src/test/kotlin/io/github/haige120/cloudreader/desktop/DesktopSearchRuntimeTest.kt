@@ -109,6 +109,18 @@ class DesktopSearchRuntimeTest {
                 assertTrue("Reflow must preserve occurrence 58 in $mode: $viewport", isVisible())
                 assertTrue("Reflow must not change the portable position", saved.isEmpty())
             }
+            val excerpt = LinkedBlockingQueue<Pair<String, String>>()
+            host.script("""
+                const selection = getSelection();
+                selection.removeAllRanges();
+                selection.addRange(cloudPassage.range(${hit.place.offset},${hit.length}));
+            """.trimIndent())
+            swing { host.selection { text, nearby -> excerpt.offer(text to nearby) } }
+            val (selected, context) = requireNotNull(excerpt.poll(5, TimeUnit.SECONDS))
+            assertEquals("quiet river", selected)
+            assertTrue(context.contains("One quiet river through the hills."))
+            assertTrue(context.length <= 18_000)
+            host.script("getSelection().removeAllRanges()")
             val more = runBlocking { host.find.index.search("the hills") }
             swing { host.find.select(70, more) }
             assertNotNull(saved.poll(10, TimeUnit.SECONDS))

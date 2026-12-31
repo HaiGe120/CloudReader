@@ -6,6 +6,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import io.github.haige120.cloudreader.core.reader.BookEdition
 import io.github.haige120.cloudreader.core.reader.EpubFormatting
+import io.github.haige120.cloudreader.core.reader.PassageScript
 import io.github.haige120.cloudreader.data.toDomain
 import io.github.haige120.cloudreader.domain.BookRecord
 import kotlinx.coroutines.CancellationException
@@ -111,23 +112,24 @@ class EpubReaderActivity : AppCompatActivity() {
                 this@EpubReaderActivity, chrome, containerId,
                 onSettingChanged = { key, value -> app.preferences.set(key, value) },
                 appAppearance = appTheme,
-                onLocatorChanged = {},
                 onSelectedText = { selected ->
                     lifecycleScope.launch {
                         val navigator = readerHost?.navigator
                         val locator = navigator?.currentSelection()?.locator ?: navigator?.currentLocator?.value
                         val excerpt = navigator?.evaluateJavascript(EPUB_CONTEXT_SCRIPT)
-                        val nearby = runCatching { org.json.JSONArray("[$excerpt]").getString(0) }
-                            .getOrNull()?.takeIf { it.isNotBlank() && it != "null" }
+                        val page = runCatching { org.json.JSONObject(excerpt ?: "") }.getOrNull()
+                        val visible = page?.optString("nearby")?.takeIf(String::isNotBlank)
                             ?: listOfNotNull(locator?.text?.before, locator?.text?.highlight, locator?.text?.after).joinToString(" ")
-
+                        val nearby = withContext(Dispatchers.IO) {
+                            positions.context(locator, visible, page?.optBoolean("atStart") == true, page?.optBoolean("atEnd") == true)
+                        }
                         setResult(RESULT_OK, android.content.Intent().putExtra("nearby_text", nearby.take(18_000))
                         .putExtra(PdfReaderActivity.EXTRA_BOOK_ID, book.id)
                         .putExtra(PdfReaderActivity.EXTRA_SELECTED_TEXT, selected.take(18_000)))
                         finish()
                     }
                 },
-            ).also { it.attach(publication, positions.initialLocator, appearance, positions) }
+            ).also { it.attach(publication, appearance, positions) }
         }
     }
 
@@ -184,26 +186,10 @@ internal fun Publication.Builder.applyReaderFormatting() {
     }
 }
 
-// Walk text nodes around the visible viewport and retain a bounded excerpt across paragraph breaks.
-private val EPUB_CONTEXT_SCRIPT = """
+internal val EPUB_CONTEXT_SCRIPT = """
     (() => {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let before = '', nearby = '', found = false;
-        while (walker.nextNode()) {
-            const node = walker.currentNode;
-            if (!node.textContent.trim()) continue;
-            const range = document.createRange();
-            range.selectNodeContents(node);
-            if (!found) {
-                found = Array.from(range.getClientRects()).some(r =>
-                    r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight);
-            }
-            if (!found) before = (before + ' ' + node.textContent.slice(-3000)).slice(-3000);
-            else {
-                nearby += ' ' + node.textContent.slice(0, 6000 - nearby.length);
-                if (nearby.length >= 6000) break;
-            }
-        }
-        return found ? (before + nearby).trim() : '';
+        if (!document.body) return null;
+        ${PassageScript.install}
+        return window.cloudPassage.context();
     })()
 """.trimIndent()
