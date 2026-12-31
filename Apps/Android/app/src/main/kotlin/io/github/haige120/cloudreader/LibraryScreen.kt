@@ -40,6 +40,7 @@ data class LibraryScreenActions(
     val onRename: (BookRecord, String) -> Unit,
     val onRemove: (BookRecord) -> Unit,
     val onToggleFavorite: (BookRecord) -> Unit,
+    val onFinish: (BookRecord) -> Unit = {},
 )
 
 class LibraryViewModel(
@@ -97,6 +98,8 @@ fun LibraryScreen(app: CloudReaderApp, actions: LibraryScreenActions) {
         syncStatus = status, onSearch = model::search, onFavorites = model::toggleFavorites,
         onImport = actions.onImport, onSync = actions.onSync, onOpen = actions.onOpen,
         cover = { book -> shelfArtwork(app, book) },
+        onFinish = actions.onFinish,
+        lookup = { book -> app.library.fileFor(book)?.let { app.library.files.shelf(it, book) } },
         onAsk = { actions.onAsk(it, null) }, onFavorite = actions.onToggleFavorite, onRemove = actions.onRemove,
         onRename = actions.onRename,
     )

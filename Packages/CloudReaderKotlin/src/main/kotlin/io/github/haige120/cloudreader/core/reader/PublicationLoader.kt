@@ -14,7 +14,8 @@ import org.jsoup.parser.Parser
 import org.jsoup.safety.Safelist
 
 data class PublicationChapter(val title: String, val file: File)
-data class PreparedPublication(val root: File, val chapters: List<PublicationChapter> = emptyList(), val images: List<File> = emptyList())
+data class PreparedPublication(val root: File, val chapters: List<PublicationChapter> = emptyList(), val images: List<File> = emptyList(),
+    val progressMap: EpubProgressMap? = null)
 
 /** Bounded, script-free preparation shared by Android and desktop. Imported bytes are never modified. */
 object PublicationLoader {
@@ -51,7 +52,7 @@ object PublicationLoader {
                             .sortedWith { a, b -> natural.compare(a.relativeTo(stage).path, b.relativeTo(stage).path) }.toList()
                         require(images.isNotEmpty()) { "This comic has no supported images." }
                         PreparedPublication(stage, images = images)
-                    } else epub(stage)
+                    } else epub(stage).copy(progressMap = EpubProgressMap.read(source))
                 }
             }
         } catch (failure: Throwable) {
@@ -99,13 +100,9 @@ object PublicationLoader {
             ?.takeIf { it.isNotBlank() } ?: error("The EPUB package is missing.")
         val packageFile = safeFile(root, packagePath)
         val packageDoc = xml(packageFile)
-        val manifest = packageDoc.getAllElements().filter { it.tagName().substringAfter(':') == "item" }.associateBy { it.attr("id") }
-        val chapters = packageDoc.getAllElements().filter { it.tagName().substringAfter(':') == "itemref" }.mapIndexed { index, ref ->
-            val item = manifest[ref.attr("idref")] ?: error("The EPUB spine references a missing resource.")
-            val resource = URI(item.attr("href").replace(" ", "%20"))
-            require(!resource.isAbsolute && resource.rawAuthority == null && !resource.path.startsWith('/')) { "Invalid EPUB resource path." }
-            val relative = resource.path
-            val chapter = safeFile(root, packageFile.parentFile.relativeTo(root).invariantSeparatorsPath.let { if (it == "") relative else "$it/$relative" })
+        val spine = epubSpine(packagePath, packageDoc)
+        val chapters = spine.mapIndexed { index, path ->
+            val chapter = safeFile(root, path)
             require(chapter.extension.lowercase() in listOf("html", "xhtml", "htm")) { "Fixed-layout and non-HTML EPUB chapters are not supported." }
             val document = parseChapter(chapter)
             val title = document.selectFirst("h1,h2")?.text()?.takeIf { it.isNotBlank() }
@@ -253,7 +250,7 @@ object PublicationLoader {
         val contents = if (vector == null) cleaned else """<img src="$vector" alt="Cover" />"""
         val isCover = first && (vector != null || body.text().isBlank() && body.select("img[src]").size == 1)
         val cover = if (isCover) " data-cloudreader-cover='true'" else ""
-        output.writeText("""<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /></head><body$cover>$contents</body></html>""")
+        output.writeText("""<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1" /></head><body$cover>$contents</body></html>""")
     }
 
     fun safeFile(root: File, name: String): File {

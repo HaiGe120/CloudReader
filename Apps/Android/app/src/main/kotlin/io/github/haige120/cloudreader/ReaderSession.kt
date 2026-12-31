@@ -1,6 +1,9 @@
 package io.github.haige120.cloudreader
 
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import io.github.haige120.cloudreader.domain.BookRecord
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
@@ -9,6 +12,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** Reload from Room when sync replaces the file or position, dropping transient search and scroll state. */
+internal fun FragmentActivity.followRemoteMoves(id: String, invalidate: () -> Unit = {}) {
+    lifecycleScope.launch {
+        (application as CloudReaderApp).library.positionChanges.first { it.id == id }
+        if (!isFinishing && !isDestroyed) {
+            invalidate()
+            recreate()
+        }
+    }
+}
 
 /** Readers follow the durable library favorite even after another screen or sync changes it. */
 internal fun CloudReaderApp.readerFavorite(book: BookRecord) = library.books

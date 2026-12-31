@@ -1,6 +1,11 @@
 package io.github.haige120.cloudreader.desktop
 
 import io.github.haige120.cloudreader.core.application.nextBookRevision
+import io.github.haige120.cloudreader.core.application.latestOpen
+import io.github.haige120.cloudreader.core.application.BookMetadataEdits
+import io.github.haige120.cloudreader.core.reader.BookFiles
+import io.github.haige120.cloudreader.core.reader.BookMetadata
+import org.apache.pdfbox.Loader
 import io.github.haige120.cloudreader.core.contract.SyncCodec
 import io.github.haige120.cloudreader.core.contract.SyncManifest
 import io.github.haige120.cloudreader.core.contract.SyncedBook
@@ -18,6 +23,13 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
     private val stateFile = root.resolve("portable-state.json")
     // A move retires queued saves from the previous native view, even when the book ID is unchanged.
     private val positionGenerations = mutableMapOf<String, Long>()
+    internal val files = BookFiles { file ->
+        Loader.loadPDF(file).use { pdf ->
+            val info = pdf.documentInformation
+            BookMetadata(info.title, info.author, info.subject)
+        }
+    }
+    private val edits = BookMetadataEdits(root.resolve("metadata-edits").toFile())
     private var state: SyncManifest
     init {
         Files.createDirectories(metadataDir); Files.createDirectories(contentDir)
@@ -41,7 +53,10 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
             try { Files.copy(path, stage, StandardCopyOption.REPLACE_EXISTING); replace(stage, target) }
             finally { Files.deleteIfExists(stage) }
             installed = target
-            val book = BookRecord(id, path.fileName.toString().substringBeforeLast('.'), format, target, Instant.now())
+            val info = files.metadata(target.toFile(), format.extension)
+            val name = path.fileName.toString().substringBeforeLast('.').replace('_', ' ').replace('-', ' ')
+            val book = BookRecord(id, info.title ?: name, format, target, Instant.now(),
+                author = info.author, briefDescription = info.summary)
             writeMetadata(book)
             ImportResult.Imported(book)
         } catch (failure: Exception) {
@@ -87,33 +102,54 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
         if (generation != null && generation != positionGeneration(id)) return null
         require(progress.isFinite())
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
-        return current.copy(progress = progress.coerceIn(0.0, 1.0), localLocation = location,
+        val fraction = progress.coerceIn(0.0, 1.0)
+        if (current.progress == fraction && current.localLocation == location) return current
+        return current.copy(progress = fraction, localLocation = location,
             textOffset = location.removePrefix("txt:").toIntOrNull() ?: current.textOffset,
-            modifiedAt = nextBookRevision(current.modifiedAt, nowFoundationSeconds())).also(::writeMetadata)
+            modifiedAt = if (current.progress == fraction) current.modifiedAt
+                else nextBookRevision(current.modifiedAt, nowFoundationSeconds())).also(::writeMetadata)
     }
+    /** Reflow may supply a better local anchor, but can never change the v1 position or revision. */
+    @Synchronized fun saveAnchor(id: BookId, expected: Double, location: String, generation: Long) {
+        if (generation != positionGeneration(id)) return
+        val book = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return
+        if (book.progress != expected || book.localLocation == location) return
+        val edition = io.github.haige120.cloudreader.core.reader.BookEdition.read(book.sourcePath.toFile()).token
+        if (io.github.haige120.cloudreader.core.reader.ReadingPlace.decode(location, edition, expected) == null) return
+        writeMetadata(book.copy(localLocation = location))
+    }
+
     @Synchronized fun opened(id: BookId): BookRecord? {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
         val now = nowFoundationSeconds()
-        return current.copy(lastOpenedAt = now, modifiedAt = nextBookRevision(current.modifiedAt, now)).also(::writeMetadata)
+        return current.copy(lastOpenedAt = now).also(::writeMetadata)
     }
     @Synchronized fun rename(id: BookId, title: String): Boolean {
         val name = title.trim()
         if (name.isEmpty()) return false
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return false
         if (current.title != name) {
-            val revision = nextBookRevision(current.modifiedAt, nowFoundationSeconds())
-            writeMetadata(current.copy(title = name, modifiedAt = revision))
+            val changed = edits.edit(current.portable(), title = name, now = nowFoundationSeconds())
+            writeMetadata(current.copy(title = name, modifiedAt = changed.modifiedAt))
         }
         return true
     }
 
     @Synchronized override fun setFavorite(id: BookId, favorite: Boolean): BookRecord? {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return null
-        return current.copy(isFavorite = favorite, modifiedAt = nextBookRevision(current.modifiedAt, nowFoundationSeconds())).also(::writeMetadata)
+        if (current.isFavorite == favorite) return current
+        val changed = edits.edit(current.portable(), favorite = favorite, now = nowFoundationSeconds())
+        return current.copy(isFavorite = favorite, modifiedAt = changed.modifiedAt).also(::writeMetadata)
+    }
+    @Synchronized fun finish(id: BookId) {
+        val book = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return
+        if (book.progress < 1) moveIfCurrent(id, 1.0, book.modifiedAt.toString())
     }
     @Synchronized fun remove(id: BookId) {
         val current = books().firstOrNull { it.id.value.equals(id.value, true) } ?: return
         persistState(state.copy(deletions = state.deletions.filterNot { it.bookID.equals(id.value, true) } + BookTombstone(canonicalUUID(id.value), nowFoundationSeconds())))
+        edits.forget(id.value)
+        files.forget(current.sourcePath.toFile())
         Files.deleteIfExists(metadataPath(id))
         Files.deleteIfExists(current.sourcePath)
     }
@@ -134,14 +170,37 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
         conversations = state.conversations.filterNot { it.id.equals(id, true) },
         conversationDeletions = state.conversationDeletions.filterNot { it.conversationID == id } + ConversationTombstone(id, nowFoundationSeconds())))
 
-    @Synchronized fun manifest(): SyncManifest {
-        val deleted = state.deletions.associateBy { it.bookID }
-        val records = books().filter { (deleted[canonicalUUID(it.id.value)]?.deletedAt ?: Double.NEGATIVE_INFINITY) < it.modifiedAt }
-        return state.copy(updatedAt = nowFoundationSeconds(), books = records.map { record ->
-            val old = state.books.firstOrNull { it.book.id.equals(record.id.value, true) }
-            SyncedBook(record.portable(), sha256(record.sourcePath), old?.unknown ?: kotlinx.serialization.json.JsonObject(emptyMap()))
+    @Synchronized fun manifest(remote: SyncManifest? = null): SyncManifest {
+        val candidates = remote?.books.orEmpty().groupBy { it.book.id }
+        val deleted = remote?.deletions.orEmpty().groupBy { it.bookID }
+        return state.copy(updatedAt = nowFoundationSeconds(), books = books().map { record ->
+            val local = record.portable()
+            val hash = files.digest(record.sourcePath.toFile())
+            val peer = candidates[local.id]?.singleOrNull()
+            val merged = if (peer != null && peer.sha256 == hash &&
+                deleted[local.id].orEmpty().none { it.deletedAt >= peer.book.modifiedAt }) {
+                edits.reconcile(local, peer.book, nowFoundationSeconds())
+            } else local
+            if (merged != local) {
+                val moved = local.progress != merged.progress
+                writeMetadata(record.copy(title = merged.title, isFavorite = merged.isBookmarked,
+                    progress = merged.progress, lastOpenedAt = merged.lastOpenedAt, modifiedAt = merged.modifiedAt,
+                    localLocation = merged.localLocation, textOffset = if (moved) 0 else record.textOffset))
+                if (moved) retireReader(record.id)
+            }
+            val old = state.books.firstOrNull { it.book.id == local.id }
+            SyncedBook(merged, hash, old?.unknown ?: kotlinx.serialization.json.JsonObject(emptyMap()))
         })
     }
+
+    @Synchronized fun published(manifest: SyncManifest, destination: String) {
+        manifest.books.forEach { edits.published(it.book, destination) }
+    }
+
+    private fun retireReader(id: BookId) {
+        positionGenerations[canonicalUUID(id.value)] = positionGeneration(id) + 1
+    }
+
     /** Content is verified and installed before publishing its metadata; missing bytes retain local state. */
     @Synchronized fun installManifest(merged: SyncManifest, downloaded: Map<String, ByteArray>) {
         val current = books().associateBy { canonicalUUID(it.id.value) }
@@ -151,25 +210,37 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
             downloaded[item.book.id]?.let { bytes ->
                 require(digest(bytes) == item.sha256) { "Downloaded book has an invalid hash." }
                 atomicWrite(destination, bytes)
+                files.forget(destination.toFile())
+                edits.forget(item.book.id)
             }
             val local = current[item.book.id]
             val source = when {
-                Files.isRegularFile(destination) && sha256(destination) == item.sha256 -> destination
-                local != null && Files.isRegularFile(local.sourcePath) && sha256(local.sourcePath) == item.sha256 -> local.sourcePath
+                Files.isRegularFile(destination) && files.digest(destination.toFile()) == item.sha256 -> destination
+                local != null && Files.isRegularFile(local.sourcePath) && files.digest(local.sourcePath.toFile()) == item.sha256 -> local.sourcePath
                 else -> error("Book content is unavailable; sync metadata was not committed.")
             }
             val p = item.book
             // Device-only anchors describe the previous progress. A newer remote
             // position must resume by its portable fraction, not a stale anchor.
-            val retainAnchor = local != null && kotlin.math.abs(local.progress - p.progress) < 1e-9
             val format = BookFormat.entries.first { it.extension == p.format }
-            writeMetadata(BookRecord(BookId(p.id), p.title, format, source, Instant.ofEpochMilli(((p.addedAt + 978_307_200.0) * 1000).toLong()),
-                textOffset = if (retainAnchor) local!!.textOffset else 0, isFavorite = p.isBookmarked, progress = p.progress, lastOpenedAt = p.lastOpenedAt,
-                modifiedAt = p.modifiedAt, author = p.author, localLocation = if (retainAnchor) local!!.localLocation else null, unknownJson = p.unknownJson))
+            val retainAnchor = local != null && local.progress == p.progress && local.format == format &&
+                local.sourcePath == source && p.id !in downloaded
+            val installed = BookRecord(BookId(p.id), p.title, format, source,
+                local?.importedAt?.takeIf { local.addedAt == p.addedAt }
+                    ?: Instant.ofEpochMilli(((p.addedAt + 978_307_200.0) * 1000).toLong()),
+                textOffset = if (retainAnchor) local.textOffset else 0, isFavorite = p.isBookmarked, progress = p.progress,
+                lastOpenedAt = latestOpen(local?.lastOpenedAt, p.lastOpenedAt), modifiedAt = p.modifiedAt, author = p.author,
+                localLocation = if (retainAnchor) local.localLocation else null, unknownJson = p.unknownJson,
+                briefDescription = p.briefDescription, addedAt = p.addedAt)
+            if (installed != local) writeMetadata(installed)
+            if (local != null && !retainAnchor) retireReader(local.id)
         }
         persistState(merged)
         merged.deletions.forEach { deletion ->
             current[deletion.bookID]?.takeIf { it.modifiedAt <= deletion.deletedAt }?.let {
+                retireReader(it.id)
+                edits.forget(it.id.value)
+                files.forget(it.sourcePath.toFile())
                 Files.deleteIfExists(metadataPath(it.id)); Files.deleteIfExists(it.sourcePath)
             }
         }
@@ -184,6 +255,8 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
             setProperty("textOffset", book.textOffset.toString()); setProperty("isFavorite", book.isFavorite.toString())
             setProperty("progress", book.progress.toString()); setProperty("modifiedAt", book.modifiedAt.toString())
             book.lastOpenedAt?.let { setProperty("lastOpenedAt", it.toString()) }; book.author?.let { setProperty("author", it) }
+            book.briefDescription?.let { setProperty("briefDescription", it) }
+            setProperty("addedAt", book.addedAt.toString())
             book.localLocation?.let { setProperty("localLocation", it) }; setProperty("unknownJson", book.unknownJson)
         }
         val writer = java.io.StringWriter().also { properties.store(it, "CloudReader device-local metadata") }
@@ -197,7 +270,8 @@ class FileLibraryRepository(private val root: Path) : LibraryRepository, DropTar
         BookRecord(BookId(p.getProperty("id")), p.getProperty("title"), BookFormat.valueOf(p.getProperty("format")), source, imported,
             p.getProperty("textOffset", "0").toInt(), p.getProperty("isFavorite", "false").toBoolean(), p.getProperty("progress", "0").toDouble(),
             p.getProperty("lastOpenedAt")?.toDouble(), p.getProperty("modifiedAt")?.toDouble() ?: imported.epochSecond.toDouble() - 978_307_200.0,
-            p.getProperty("author"), p.getProperty("localLocation"), p.getProperty("unknownJson", "{}"))
+            p.getProperty("author"), p.getProperty("localLocation"), p.getProperty("unknownJson", "{}"), p.getProperty("briefDescription"),
+            p.getProperty("addedAt")?.toDoubleOrNull() ?: imported.toEpochMilli() / 1000.0 - 978_307_200.0)
     }.getOrNull()
     private fun persistState(value: SyncManifest) { atomicWrite(stateFile, SyncCodec.manifestToBytes(value)); state = value }
 }

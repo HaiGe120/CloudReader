@@ -3,6 +3,8 @@ package io.github.haige120.cloudreader.desktop
 import androidx.compose.ui.awt.ComposePanel
 import com.sun.net.httpserver.HttpServer
 import io.github.haige120.cloudreader.core.reader.ReaderTranslation
+import io.github.haige120.cloudreader.core.reader.BookEdition
+import io.github.haige120.cloudreader.core.reader.ReadingPlace
 import javafx.application.Platform
 import javafx.embed.swing.JFXPanel
 import javafx.scene.web.WebView
@@ -132,13 +134,13 @@ class DesktopWordTranslationTest {
                 val size = swing { panel.size }
                 size.width > 0 && script("innerWidth === ${size.width} && innerHeight === ${size.height}") == true
             }
-            assertEquals(0.0 to "txt:0", positions.poll(10, TimeUnit.SECONDS))
+            assertNull("Opening and reflow must preserve the saved position", positions.poll(550, TimeUnit.MILLISECONDS))
             assertEquals(true, script("document.body.scrollHeight > innerHeight && scrollY === 0"))
             val originalWidth = script("innerWidth")
             positions.clear()
             swing { frame.setSize(690, 520) }
             eventually("A window resize should reflow the chapter") { script("innerWidth") != originalWidth }
-            assertEquals(0.0 to "txt:0", positions.poll(10, TimeUnit.SECONDS))
+            assertNull("Opening and reflow must preserve the saved position", positions.poll(550, TimeUnit.MILLISECONDS))
             assertEquals("Keep the generated title above the first line", true, script("scrollY === 0"))
             val initial = viewport()
             assertFalse("Books open with a clear reading surface", headerVisible())
@@ -168,6 +170,12 @@ class DesktopWordTranslationTest {
                 swing { frame.find<DesktopTranslationLayer>()?.find<JTextArea>()?.isShowing == false }
             }
             assertTrue(requests.isEmpty())
+            assertTrue("Selection and translation never seek", positions.isEmpty())
+            script("reader.turn(1)")
+            val (progress, location) = requireNotNull(positions.poll(10, TimeUnit.SECONDS))
+            assertTrue("An actual turn must still checkpoint", progress > 0)
+            val place = ReadingPlace.decode(location, BookEdition.read(file.toFile()).token, progress)
+            assertTrue(requireNotNull(place).offset > 0)
         } finally {
             swing { window?.dispose() }
             server.stop(0)

@@ -17,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.espresso.UiController
@@ -105,6 +107,39 @@ class TextReaderChromeTest {
             android.text.Selection.setSelection(page.text as android.text.Spannable, 7, 12)
             assertEquals("river", page.text.subSequence(page.selectionStart, page.selectionEnd).toString())
         }
+    }
+
+    @Test fun searchHighlightsTheSelectedPassageAndBackRestoresTheExactStartingPoint() {
+        val current = mutableStateOf(Triple(.15, sample.indexOf("Passage 70:"), .2))
+        val start = current.value
+        compose.setContent {
+            MaterialTheme {
+                val (value, offset, y) = current.value
+                TextReaderContent(bookId = "search", title = "Fixture", contents = sample,
+                    initialProgress = value, progress = value, initialOffset = offset, facingOffset = offset,
+                    initialY = y, onPosition = { progress, at, height -> current.value = Triple(progress, at, height) },
+                    onSettingChanged = { _, _ -> }, onClose = {}, onAsk = {})
+            }
+        }
+        compose.onNodeWithContentDescription("Show reading controls").performClick()
+        compose.onNodeWithContentDescription("Find in Book").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("Passage 358:")
+        compose.waitUntil(8_000) { compose.onAllNodesWithText("1 match").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Text").performClick()
+        compose.waitUntil(5_000) { current.value.second == sample.indexOf("Passage 358:") }
+        onView(isAssignableFrom(ScrollView::class.java)).check { view, missing ->
+            if (missing != null) throw missing
+            val page = (view as ScrollView).getChildAt(0) as TextView
+            val at = current.value.second
+            val top = page.layout.getLineTop(page.layout.getLineForOffset(at))
+            assertTrue("The selected line must be on screen", top in view.scrollY until (view.scrollY + view.height))
+            val content = page.text as android.text.Spannable
+            val mark = content.getSpans(at, at + 1, android.text.style.BackgroundColorSpan::class.java).single()
+            assertEquals(at, content.getSpanStart(mark))
+            assertEquals(at + "Passage 358:".length, content.getSpanEnd(mark))
+        }
+        compose.onNodeWithText("Back").performClick()
+        compose.runOnIdle { assertEquals(start, current.value) }
     }
 
     @Test fun favoritesAndPageTurnsAreAvailableInTheScrollingReader() {

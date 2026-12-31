@@ -97,7 +97,21 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
         val stores=desktopStores(settings,secrets)
         if(stores.isEmpty()&&trigger!=SyncTrigger.MANUAL)"Your shelf is ready offline" else sync.sync(stores)
     }}}
-    fun refresh(){books=repository.books();chats=repository.chats()}
+    var positionWrite by remember { mutableStateOf<Job?>(null) }
+    var displayedGeneration by remember { mutableLongStateOf(0L) }
+    fun show(book: BookRecord) {
+        displayedGeneration = repository.positionGeneration(book.id)
+        selected = book
+    }
+    fun refresh() {
+        books = repository.books()
+        chats = repository.chats()
+        selected?.let { current ->
+            val latest = books.firstOrNull { it.id.value.equals(current.id.value, true) }
+            if (latest == null) selected = null
+            else if (displayedGeneration != repository.positionGeneration(current.id)) show(latest)
+        }
+    }
     suspend fun synchronize(trigger:SyncTrigger){
         try{syncStatus=requests.request(trigger);refresh()}
         catch(cancelled:CancellationException){throw cancelled}
@@ -118,7 +132,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
     }
     val windowAvailable by rememberUpdatedState(canControl)
     val agent = remember(repository, scope) {
-        AgentConnection(scope, DesktopAgentLibrary(repository, { selected }, { selected = it }, { windowAvailable() }) {
+        AgentConnection(scope, DesktopAgentLibrary(repository, { selected }, ::show, { windowAvailable() }) {
             refresh()
             changes.tryEmit(Unit)
         })
@@ -127,7 +141,7 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
         onAgentReady?.invoke(agent)
         onDispose { agent.disconnect() }
     }
-    fun open(book:BookRecord){selected=book;task{repository.opened(book.id)}}
+    fun open(book:BookRecord){show(book);task{repository.opened(book.id)}}
     fun ask(book: BookRecord?, selection: String?, surrounding: String? = null) {
         requestJob?.cancel()
         val latest = book?.let { source -> conversationsFor(chats, source.id.value).firstOrNull() }
@@ -192,11 +206,25 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
     CloudReaderTheme(darkTheme = appDark) {
         val reader=selected
         if(reader!=null){
-            key(reader.id, reader.modifiedAt) {
-                val generation = remember { repository.positionGeneration(reader.id) }
+            key(reader.id, reader.modifiedAt, displayedGeneration) {
+                val generation = displayedGeneration
                 DesktopReader(reader,root.resolve("reader-cache"),settings,secrets,appDark,onClose={selected=null;refresh()},
                     onFavorite={ favorite -> task { repository.setFavorite(reader.id, favorite) } },
-                    onPosition={fraction,location->task{repository.savePosition(reader.id,fraction,location,generation)}},
+                    onAnchor = { expected, location ->
+                        val previous = positionWrite
+                        positionWrite = task(scheduleSync = false) {
+                            previous?.join()
+                            repository.saveAnchor(reader.id, expected, location, generation)
+                        }
+                    },
+                    onPosition = { fraction, location ->
+                        // Preserve UI order across the IO thread pool, including a quick Find → Back.
+                        val previous = positionWrite
+                        positionWrite = task {
+                            previous?.join()
+                            repository.savePosition(reader.id, fraction, location, generation)
+                        }
+                    },
                     onAsk={text,surrounding->selected=null;ask(reader,text,surrounding)})
             }
         }else CloudReaderShell(destination, { destination = it }, snackbar, layout = libraryLayout,
@@ -221,6 +249,8 @@ fun CloudReaderDesktopApp(repository: FileLibraryRepository, picker: SwingFilePi
                     check(repository.rename(BookId(portable.id), title)) { "This book is no longer in your library." }
                 } },
                 onRemove={portable->task{repository.remove(BookId(portable.id))}},
+                onFinish = { portable -> task { repository.finish(BookId(portable.id)) } },
+                lookup = { portable -> byId[portable.id]?.let { repository.files.shelf(it.sourcePath.toFile(), portable) } },
                 cover={portable->byId[portable.id]?.let { desktopCover(it) }})
             AppDestination.ASSISTANT->{
                 val active=chats.firstOrNull{it.id==activeId}

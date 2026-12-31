@@ -1,6 +1,10 @@
 package io.github.haige120.cloudreader.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
@@ -139,8 +143,22 @@ fun CloudReaderShell(destination: AppDestination, onDestination: (AppDestination
 fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boolean, syncStatus: String,
     onSearch: (String) -> Unit, onFavorites: () -> Unit, onImport: () -> Unit, onSync: () -> Unit,
     onOpen: (BookRecord) -> Unit, onAsk: (BookRecord) -> Unit, onFavorite: (BookRecord) -> Unit, onRemove: (BookRecord) -> Unit,
-    onRename: (BookRecord, String) -> Unit, cover: @Composable (BookRecord) -> ImageBitmap? = { null }) {
-    val state = remember(books, search, favoritesOnly) { LibraryPresentation(books, search, favoritesOnly) }
+    onRename: (BookRecord, String) -> Unit, cover: @Composable (BookRecord) -> ImageBitmap? = { null },
+    onFinish: ((BookRecord) -> Unit)? = null, lookup: ((BookRecord) -> ShelfDetails?)? = null) {
+    var otherFilter by rememberSaveable { mutableStateOf(ShelfFilter.ALL.name) }
+    val filter = if (favoritesOnly) ShelfFilter.FAVORITES else ShelfFilter.valueOf(otherFilter)
+    val details = remember(books) { mutableStateMapOf<String, ShelfDetails>() }
+    LaunchedEffect(books) {
+        if (lookup != null) for (book in books) {
+            if (book.author.isNullOrBlank() || book.format == "epub") {
+                withContext(Dispatchers.IO) { lookup(book) }?.let { details[book.id] = it }
+            }
+        }
+    }
+    val state = remember(books, search, filter, details.toMap()) {
+        LibraryPresentation(books, search, favoritesOnly, filter, details.toMap())
+    }
+    var menuId by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<BookRecord?>(null) }
     var renameID by rememberSaveable { mutableStateOf<String?>(null) }
     var title by rememberSaveable { mutableStateOf("") }
@@ -209,7 +227,7 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                 if (readingColumn) {
                     Column(Modifier.width(featureWidth).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        feature?.let { FeaturedBook(it, cover, onOpen, ::rename, wide = true) }
+                        FeaturedBook(feature, state.percentage(feature), cover, onOpen, ::rename, wide = true)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(syncStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                             TextButton(onClick = onSync) { Text("Sync now") }
@@ -227,16 +245,22 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                                 if (syncStatus != "Your shelf is ready offline") {
                                     Text(syncStatus, color = muted, style = MaterialTheme.typography.labelMedium)
                                 }
-                                feature?.let { FeaturedBook(it, cover, onOpen, ::rename) }
+                                feature?.let { FeaturedBook(it, state.percentage(it), cover, onOpen, ::rename) }
                             }
                             ShelfSearch(search, onSearch)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("All books", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold,
                                     fontSize = 25.sp, lineHeight = 30.sp, modifier = Modifier.weight(1f))
-                                FilterChip(selected = favoritesOnly, onClick = onFavorites, label = { Text("Favorites") },
-                                    shape = RoundedCornerShape(50))
                                 Text("${state.visible.size} ${if (state.visible.size == 1) "book" else "books"}",
                                     color = muted, fontSize = 13.sp)
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ShelfFilter.entries.forEach { candidate ->
+                                    FilterChip(selected = filter == candidate, onClick = {
+                                        if (favoritesOnly != (candidate == ShelfFilter.FAVORITES)) onFavorites()
+                                        otherFilter = if (candidate == ShelfFilter.FAVORITES) ShelfFilter.ALL.name else candidate.name
+                                    }, label = { Text(candidate.label) }, shape = RoundedCornerShape(50))
+                                }
                             }
                             if (state.visible.isEmpty()) {
                                 Text(if (books.isEmpty()) "Import a book to begin." else "No books match this view.",
@@ -248,7 +272,7 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                         Column(Modifier.fillMaxWidth()) {
                             Box {
                                 BookCover(book, cover, Modifier.fillMaxWidth().aspectRatio(.72f)
-                                    .clickable { onOpen(book) }.semantics { contentDescription = "Open ${book.title}" })
+                                    .combinedClickable(onClick = { onOpen(book) }, onLongClick = { menuId = book.id }).semantics { contentDescription = "Open ${book.title}" })
                                 IconToggleButton(checked = book.isBookmarked, onCheckedChange = { onFavorite(book) },
                                     modifier = Modifier.align(Alignment.TopEnd).semantics {
                                         contentDescription = if (book.isBookmarked) "Remove favorite" else "Add favorite"
@@ -264,16 +288,18 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
                                     verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(book.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold,
                                         fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(book.author ?: book.format.uppercase(), fontSize = 10.sp, lineHeight = 14.sp,
+                                    Text(state.author(book) ?: book.format.uppercase(), fontSize = 10.sp, lineHeight = 14.sp,
                                         fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = muted,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                BookMenu(book, onRename = { rename(book) }, onAsk = { onAsk(book) }, onRemove = { removing = book })
+                                BookMenu(book, menuId == book.id, { menuId = if (it) book.id else null },
+                                    onFavorite = { onFavorite(book) }, onFinish = onFinish, onRename = { rename(book) }, onAsk = { onAsk(book) }, onRemove = { removing = book })
                             }
-                            if (book.progress > 0) {
+                            val progress = state.percentage(book)
+                            if (progress != null && book.progress > 0) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.weight(1f).height(3.dp))
-                                    Text(readingPercentage(book.progress), style = MaterialTheme.typography.labelSmall, color = muted)
+                                    LinearProgressIndicator(progress = { progress.toFloat() }, modifier = Modifier.weight(1f).height(3.dp))
+                                    Text(readingPercentage(progress), style = MaterialTheme.typography.labelSmall, color = muted)
                                 }
                             }
                         }
@@ -299,23 +325,27 @@ fun LibraryContent(books: List<BookRecord>, search: String, favoritesOnly: Boole
 }
 
 @Composable
-private fun BookMenu(book: BookRecord, onRename: () -> Unit, onAsk: () -> Unit, onRemove: () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+private fun BookMenu(book: BookRecord, expanded: Boolean, expand: (Boolean) -> Unit,
+    onFavorite: () -> Unit, onFinish: ((BookRecord) -> Unit)?, onRename: () -> Unit, onAsk: () -> Unit, onRemove: () -> Unit) {
     Box {
-        IconButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = "Options for ${book.title}" }) {
+        IconButton(onClick = { expand(true) }, modifier = Modifier.semantics { contentDescription = "Options for ${book.title}" }) {
             Text("•••", letterSpacing = 1.sp)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("Ask AI") }, onClick = { expanded = false; onAsk() })
-            DropdownMenuItem(text = { Text("Rename") }, onClick = { expanded = false; onRename() })
+        DropdownMenu(expanded = expanded, onDismissRequest = { expand(false) }) {
+            DropdownMenuItem(text = { Text(if (book.isBookmarked) "Remove from favorites" else "Add to favorites") },
+                onClick = { expand(false); onFavorite() })
+            if (onFinish != null && book.progress < 1) DropdownMenuItem(text = { Text("Mark as finished") },
+                onClick = { expand(false); onFinish(book) })
+            DropdownMenuItem(text = { Text("Ask AI") }, onClick = { expand(false); onAsk() })
+            DropdownMenuItem(text = { Text("Rename") }, onClick = { expand(false); onRename() })
             DropdownMenuItem(text = { Text("Remove from library", color = MaterialTheme.colorScheme.error) },
-                onClick = { expanded = false; onRemove() })
+                onClick = { expand(false); onRemove() })
         }
     }
 }
 
 @Composable
-private fun FeaturedBook(book: BookRecord, cover: @Composable (BookRecord) -> ImageBitmap?,
+private fun FeaturedBook(book: BookRecord, progress: Double?, cover: @Composable (BookRecord) -> ImageBitmap?,
     onOpen: (BookRecord) -> Unit, onRename: (BookRecord) -> Unit, wide: Boolean = false) {
     Card(onClick = { onOpen(book) }, shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
@@ -329,11 +359,11 @@ private fun FeaturedBook(book: BookRecord, cover: @Composable (BookRecord) -> Im
                 Text(if (book.lastOpenedAt == null) "READY TO READ" else "CONTINUE READING",
                     style = MaterialTheme.typography.labelSmall, letterSpacing = 1.sp)
                 Text(book.title, fontFamily = FontFamily.Serif, fontSize = 22.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                LinearProgressIndicator(progress = { book.progress.toFloat() }, modifier = Modifier.fillMaxWidth(),
+                if (progress != null) LinearProgressIndicator(progress = { progress.toFloat() }, modifier = Modifier.fillMaxWidth(),
                     color = if (wide) Color.White else MaterialTheme.colorScheme.primary,
                     trackColor = if (wide) Color.White.copy(alpha = .22f) else MaterialTheme.colorScheme.surfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${book.format.uppercase()} · ${readingPercentage(book.progress)}", style = MaterialTheme.typography.labelSmall,
+                    Text(book.format.uppercase() + (progress?.let { " · " + readingPercentage(it) } ?: ""), style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.weight(1f))
                     TextButton(onClick = { onRename(book) }, contentPadding = PaddingValues(2.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = if (wide) Color.White else MaterialTheme.colorScheme.primary)) { Text("Rename") }

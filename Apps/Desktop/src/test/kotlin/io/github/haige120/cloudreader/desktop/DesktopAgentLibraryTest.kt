@@ -111,6 +111,7 @@ class DesktopAgentLibraryTest {
     @Test fun movingAnotherBookDoesNotNavigateOrMarkItOpened() = isolated {
         val first = add("First.txt")
         val second = add("Other.epub")
+        writeEpub(second.sourcePath, listOf("A", "B", "C", "D"))
         repo.savePosition(second.id, .8, "reflow:2:0.5:100")
         val opened = adapter.open(first.id.value)
         val other = adapter.books().single { it.title == "Other" }
@@ -121,6 +122,40 @@ class DesktopAgentLibraryTest {
         assertEquals(.2, saved.progress, 0.0)
         assertNull(saved.localLocation)
         assertEquals(second.sourcePath, saved.sourcePath)
+    }
+
+    private fun writeEpub(path: Path, chapters: List<String>) {
+        java.util.zip.ZipOutputStream(Files.newOutputStream(path)).use { zip ->
+            fun entry(name: String, text: String) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+            entry("META-INF/container.xml", "<container><rootfile full-path='OPS/b.opf'/></container>")
+            val items = chapters.indices.joinToString("") { "<item id='c$it' href='$it.xhtml'/>" }
+            val spine = chapters.indices.joinToString("") { "<itemref idref='c$it'/>" }
+            entry("OPS/b.opf", "<package><manifest>$items</manifest><spine>$spine</spine></package>")
+            chapters.forEachIndexed { i, text -> entry("OPS/$i.xhtml", "<html><body>$text</body></html>") }
+        }
+    }
+
+    @Test fun epubUsesTextWeightEvenBeforeOpeningAndRejectsUnavailableMaps() = isolated {
+        val book = add("Novel.epub")
+        repo.savePosition(book.id, .5, "reflow:2:0:0")
+        val invalid = adapter.books().single()
+        assertEquals(.5, invalid.progress, 0.0)
+        errorCode("unavailable") { adapter.move(invalid.bookId, .7, invalid.revision) }
+        writeEpub(book.sourcePath, listOf("<img/>", "AB", "CD", "EF"))
+        val listed = adapter.books().single()
+        assertEquals(1.0 / 3, listed.progress, 1e-12)
+        val opened = adapter.open(listed.bookId)
+        assertEquals(listed.revision, opened.revision)
+        val moved = adapter.move(listed.bookId, .5, opened.revision)
+        assertEquals(.5, moved.progress, 1e-12)
+        assertEquals(.625, reload().single().progress, 1e-12)
+        errorCode("conflict") { adapter.move(listed.bookId, .2, opened.revision) }
+        writeEpub(book.sourcePath, listOf("A", "A", "A", "A"))
+        assertEquals(.625, adapter.books().single().progress, 1e-12)
     }
 
     @Test fun staleOrInvalidMovesPreserveLastCommittedReadingPosition() = isolated {

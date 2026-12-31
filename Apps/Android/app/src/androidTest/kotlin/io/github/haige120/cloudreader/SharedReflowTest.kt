@@ -59,7 +59,25 @@ class SharedReflowTest {
                     restored=evaluate("window.reportedAnchor>3500 && scrollX>0")=="true"
                     if(!restored)Thread.sleep(50)
                 }
-                assertTrue("A stale reflow callback must not reset the restored passage",restored)
+                assertTrue("A stale reflow callback must not reset the restored passage. Viewport " +
+                    evaluate("[window.reportedAnchor,scrollX,innerWidth,document.documentElement.clientWidth,document.scrollingElement.scrollWidth,cloudPassage.size,cloudPassage.range(5000,1)?.getBoundingClientRect().left]"), restored)
+                val search = io.github.haige120.cloudreader.core.reader.BookSearchIndex.prepared(publication)
+                val hit = kotlinx.coroutines.runBlocking { search.search("Reader content").matches[57] }
+                val range = "cloudPassage.range(${hit.place.offset},${hit.length})"
+                assertEquals("\"Reader content\"", evaluate("$range.toString()"))
+                for (layout in listOf("SPREAD", "SCROLL", "PAGE")) {
+                    evaluate("reader.configure(30,'serif','#fffdf7','#292621','$layout');" +
+                        "reader.restoreSource(${hit.place.offset},.27,${hit.length})")
+                    val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+                    var visible = false
+                    while (System.nanoTime() < until && !visible) {
+                        visible = evaluate("(()=>{const r=$range.getClientRects()[0];return window.reportedAnchor===${hit.place.offset}" +
+                            " && r.top<innerHeight && r.bottom>0 && r.left<innerWidth && r.right>0})()") == "true"
+                        if (!visible) Thread.sleep(50)
+                    }
+                    assertTrue("The exact FB2 result must remain in view in $layout", visible)
+                }
+                evaluate("reader.clearMatch()")
                 // A legacy FB2 location may include the indentation before its first heading.
                 // Restoring it must keep the heading margin and the zero progress position.
                 evaluate("window.reportedAnchor=null;reader.configure(20,'serif','#ffffff','#000000','SCROLL');" +

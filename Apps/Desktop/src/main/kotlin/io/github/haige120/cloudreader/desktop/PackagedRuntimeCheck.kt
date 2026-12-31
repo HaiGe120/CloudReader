@@ -144,7 +144,9 @@ internal object PackagedRuntimeCheck {
                     var visible = false
                     while (System.nanoTime() < until) {
                         val book = repository.books().single()
-                        val anchored = book.lastOpenedAt != null && book.localLocation?.startsWith("txt:") == true
+                        val edition = BookEdition.read(book.sourcePath.toFile()).token
+                        val anchor = ReadingPlace.decode(book.localLocation, edition, book.progress)
+                        val anchored = book.lastOpenedAt != null && anchor != null && anchor.section == 0 && anchor.offset > 0
                         val generation = repository.positionGeneration(book.id)
                         if (robot != null && !forward && generation == 1L && anchored && book.progress in 0.77..0.83) {
                             forward = captureReader(window, robot, output.resolve("packaged-agent-reader-forward.png"))

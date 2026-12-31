@@ -1,6 +1,11 @@
 package io.github.haige120.cloudreader.data
 
 import android.content.Context
+import io.github.haige120.cloudreader.core.application.BookMetadataEdits
+import io.github.haige120.cloudreader.core.application.nextBookRevision
+import io.github.haige120.cloudreader.core.reader.BookFiles
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import android.net.Uri
 import android.provider.OpenableColumns
 import io.github.haige120.cloudreader.domain.BookFormat
@@ -39,6 +44,11 @@ class LibraryRepository internal constructor(
 
     private val appContext = context.applicationContext
     private val booksDir = (booksDirectory ?: File(appContext.filesDir, "CloudReader/Books")).apply { mkdirs() }
+
+    internal val files = BookFiles()
+    private val edits = BookMetadataEdits(File(booksDir, ".metadata-edits"))
+    private val moves = MutableSharedFlow<BookRecord>(extraBufferCapacity = 16)
+    internal val positionChanges = moves.asSharedFlow()
 
     val books: Flow<List<BookRecord>> = dao.observeBooks().map { rows -> rows.map(BookRow::toDomain) }
     val conversations: Flow<List<ChatRecord>> = dao.observeConversations().map { rows ->
@@ -98,7 +108,9 @@ class LibraryRepository internal constructor(
                 val title = sourceName.replace('_', ' ').replace('-', ' ')
                 val now = nowFoundationSeconds()
                 committingID = id
-                val record = BookRecord(id, title, fileName = fileName, format = format.extension, addedAt = now, modifiedAt = now)
+                val info = files.metadata(target, format.extension)
+                val record = BookRecord(id, info.title ?: title, info.author, info.summary,
+                    fileName = fileName, format = format.extension, addedAt = now, modifiedAt = now)
                 dao.putBook(record.toRow())
                 committingID = null
                 imported += record
@@ -138,16 +150,50 @@ class LibraryRepository internal constructor(
         dao.setProgressIfNeeded(book.id, normalized, localLocation, nowFoundationSeconds())
     }
 
-    suspend fun rename(book: BookRecord, title: String): Boolean =
-        dao.renameBook(book.id, title, nowFoundationSeconds())
+    suspend fun rename(book: BookRecord, title: String): Boolean {
+        val name = title.trim().takeIf(String::isNotBlank) ?: return false
+        return dao.editBook(book.id) {
+            edits.edit(it.toDomain(), title = name, now = nowFoundationSeconds()).toRow()
+        } != null
+    }
 
     suspend fun bookmark(book: BookRecord) {
-        dao.toggleBookmark(book.id, nowFoundationSeconds())
+        dao.editBook(book.id) {
+            edits.edit(it.toDomain(), favorite = !it.isBookmarked, now = nowFoundationSeconds()).toRow()
+        }
+    }
+
+    suspend fun finish(book: BookRecord) {
+        dao.editBook(book.id) {
+            if (it.progress == 1.0) it else it.copy(progress = 1.0, localLocation = null,
+                modifiedAt = nextBookRevision(it.modifiedAt, nowFoundationSeconds()))
+        }
+    }
+
+    internal suspend fun reconcileMetadata(expected: BookRecord, remote: BookRecord): BookRecord? {
+        var moved = false
+        val saved = dao.editBook(expected.id) {
+            if (it.copy(lastOpenedAt = expected.lastOpenedAt) != expected.toRow()) return@editBook it
+            val next = edits.reconcile(it.toDomain(), remote, nowFoundationSeconds())
+            moved = next.progress != it.progress
+            next.toRow()
+        }?.toDomain()
+        if (moved && saved != null) moves.emit(saved)
+        return saved
+    }
+
+    internal suspend fun published(book: BookRecord, provider: String) {
+        dao.editBook(book.id) { current ->
+            if (current.modifiedAt == book.modifiedAt) edits.published(book, provider)
+            current
+        }
     }
 
     suspend fun remove(book: BookRecord) {
         val removed = dao.deleteBookWithTombstone(book.id, nowFoundationSeconds())
         val file = removed?.toDomain()?.let(::fileFor) ?: managedFileFor(book.fileName)
+        edits.forget(book.id)
+        file?.let(files::forget)
         if (file != null && file.exists() && !fileOps.delete(file)) {
             throw IOException("The book was removed from the library, but its file could not be deleted.")
         }
@@ -181,12 +227,13 @@ class LibraryRepository internal constructor(
         val current = expectedRow?.toDomain()
         if (current != null && current.modifiedAt > book.modifiedAt) return@withContext false
         if (current != null && current.modifiedAt == book.modifiedAt && !allowEqualTimeReplacement) return@withContext false
-        if (allowEqualTimeReplacement && (current == null || expectedCurrent == null || current != expectedCurrent || current.modifiedAt != book.modifiedAt)) return@withContext false
+        if (expectedCurrent != null && current?.copy(lastOpenedAt = expectedCurrent.lastOpenedAt) != expectedCurrent) return@withContext false
+        if (allowEqualTimeReplacement && (expectedCurrent == null || current?.modifiedAt != book.modifiedAt)) return@withContext false
         val tombstone = dao.bookDeletion(safeID)
         if (tombstone != null && tombstone.deletedAt >= book.modifiedAt) return@withContext false
 
         val sameContent = current?.localLocation != null && current.format == book.format &&
-            kotlin.math.abs(current.progress - book.progress) < 1e-9 && fileFor(current)?.matchesContent(bytes) == true
+            current.progress == book.progress && fileFor(current)?.matchesContent(bytes) == true
         val name = "sync-$safeID-${UUID.randomUUID()}.${format.extension}"
         val stage = File(booksDir, ".$name.tmp")
         val target = File(booksDir, name)
@@ -201,7 +248,13 @@ class LibraryRepository internal constructor(
                 return@withContext false
             }
             databaseCommitted = true
-            current?.let(::fileFor)?.let { old -> if (old.exists()) fileOps.delete(old) }
+            current?.let(::fileFor)?.let { old ->
+                files.forget(old)
+                if (old.exists()) fileOps.delete(old)
+            }
+            if (current != null) {
+                dao.book(safeID)?.toDomain()?.let { moves.emit(it) }
+            }
             true
         } catch (error: Throwable) {
             if (!databaseCommitted && target.exists() && !fileOps.delete(target)) {
@@ -214,22 +267,27 @@ class LibraryRepository internal constructor(
         }
     }
 
-    /** Equal-time metadata-only update; exact row matching and the DAO transaction protect newer local edits. */
+    /** Only after the local digest has matched. Recency does not invalidate an in-flight update. */
     suspend fun updateSyncedBookMetadata(book: BookRecord, expectedCurrent: BookRecord): Boolean = withContext(Dispatchers.IO) {
         val id = canonicalUUID(book.id)
         val expectedRow = dao.book(id) ?: return@withContext false
-        if (expectedRow.toDomain() != expectedCurrent || expectedCurrent.modifiedAt != book.modifiedAt) return@withContext false
+        if (expectedRow.toDomain().copy(lastOpenedAt = expectedCurrent.lastOpenedAt) != expectedCurrent ||
+            expectedCurrent.modifiedAt > book.modifiedAt) return@withContext false
         val tombstone = dao.bookDeletion(id)
         if (tombstone != null && tombstone.deletedAt >= book.modifiedAt) return@withContext false
-        dao.updateSyncedBookMetadataIfUnchanged(book.copy(
+        val committed = dao.updateSyncedBookMetadataIfUnchanged(book.copy(
             id = id, fileName = expectedCurrent.fileName, localLocation = null,
         ).toRow(), expectedRow)
+        if (committed && expectedRow.progress != book.progress) dao.book(id)?.toDomain()?.let { moves.emit(it) }
+        committed
     }
 
     suspend fun applyDeletion(tombstone: BookTombstone) {
         val id = canonicalUUID(tombstone.bookID)
         val removed = dao.applyBookTombstone(tombstone.copy(bookID = id).toRow())
         val file = removed?.toDomain()?.let(::fileFor)
+        if (removed != null) edits.forget(id)
+        file?.let(files::forget)
         if (file != null && file.exists() && !fileOps.delete(file)) {
             throw IOException("The remote deletion was recorded, but the local book file could not be deleted.")
         }

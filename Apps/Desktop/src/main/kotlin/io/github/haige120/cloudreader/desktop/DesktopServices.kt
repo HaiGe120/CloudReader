@@ -1,6 +1,9 @@
 package io.github.haige120.cloudreader.desktop
 
 import io.github.haige120.cloudreader.core.application.ManifestMerger
+import io.github.haige120.cloudreader.core.application.recoveryConflicts
+import io.github.haige120.cloudreader.core.merge.MergePolicy
+import kotlinx.serialization.json.Json
 import io.github.haige120.cloudreader.core.contract.*
 import io.github.haige120.cloudreader.core.assistant.AIProfile
 import io.github.haige120.cloudreader.core.ports.RemoteObjectStore
@@ -129,6 +132,19 @@ internal fun boundedBytes(input: java.io.InputStream, limit: Int): ByteArray {
 
 class DesktopSync(private val library: FileLibraryRepository, private val recovery: Path) {
     private val mutex = Mutex()
+    private fun recover(result: ManifestMerger.Result) {
+        val conflicts = recoveryConflicts(result.recovery)
+        if (conflicts.isEmpty()) return
+        val existing = if (Files.exists(recovery)) Files.newBufferedReader(recovery).useLines { lines ->
+            lines.filter(String::isNotBlank).map { MergePolicy.canonical(Json.parseToJsonElement(it)) }.toMutableSet()
+        } else mutableSetOf()
+        val additions = conflicts.filter { existing.add(MergePolicy.canonical(it)) }
+        if (additions.isEmpty()) return
+        Files.createDirectories(recovery.parent)
+        Files.writeString(recovery, additions.joinToString("\n", postfix = "\n"),
+            StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    }
+
     suspend fun sync(stores: List<Pair<String, () -> RemoteObjectStore>>): String = mutex.withLock {
         withContext(Dispatchers.IO) {
             require(stores.isNotEmpty()) { "Choose a sync destination in Settings first." }
@@ -137,12 +153,9 @@ class DesktopSync(private val library: FileLibraryRepository, private val recove
             repeat(2) { stores.forEach { (label, factory) ->
                 try { factory().use { store ->
                     val remote = store.read("manifest.json")?.let(SyncCodec::manifestFromJson) ?: SyncManifest()
-                    val local = library.manifest()
+                    val local = library.manifest(remote)
                     val result = ManifestMerger.merge(local, remote)
-                    if (result.recovery.isNotEmpty()) {
-                        Files.createDirectories(recovery.parent)
-                        Files.writeString(recovery, result.recovery.joinToString("\n", postfix="\n"), StandardOpenOption.CREATE, StandardOpenOption.APPEND)
-                    }
+                    recover(result)
                     val downloaded = mutableMapOf<String,ByteArray>()
                     for (item in result.manifest.books) {
                         if (local.books.none { it.book.id == item.book.id && it.sha256 == item.sha256 }) {
@@ -154,6 +167,7 @@ class DesktopSync(private val library: FileLibraryRepository, private val recove
                     for (item in result.manifest.books) {
                         if (remote.books.none { it.book.id == item.book.id && it.sha256 == item.sha256 }) {
                             val bytes = downloaded[item.book.id] ?: Files.newInputStream(library.content(item.book.id)).use { boundedBytes(it,256*1024*1024) }
+                            check(digest(bytes) == item.sha256) { "The local book changed during sync." }
                             store.write(SyncCodec.bookObjectName(item.book), bytes)
                         }
                     }
@@ -161,15 +175,16 @@ class DesktopSync(private val library: FileLibraryRepository, private val recove
                     // installation so no confirmed move can be overwritten between these steps.
                     val transferred = result.manifest.books.associate { SyncCodec.bookObjectName(it.book) to it.sha256 }
                     val latest = synchronized(library) {
-                        val merged = ManifestMerger.merge(library.manifest(), result.manifest).manifest
+                        val merged = ManifestMerger.merge(library.manifest(remote), result.manifest).also(::recover).manifest
                         // A concurrent import needs a fresh transfer before its metadata can go live.
                         check(merged.books.all { transferred[SyncCodec.bookObjectName(it.book)] == it.sha256 }) {
                             "Library contents changed during transfer. Sync again."
                         }
                         library.installManifest(merged, downloaded)
-                        merged
+                        library.manifest()
                     }
                     store.write("manifest.json", SyncCodec.manifestToBytes(latest))
+                    library.published(latest, label)
                     failures.remove(label)
                 } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (failure: Exception) { failures[label] = failure.message ?: "Sync failed" }

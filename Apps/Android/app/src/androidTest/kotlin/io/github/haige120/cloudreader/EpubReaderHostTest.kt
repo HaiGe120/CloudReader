@@ -29,6 +29,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.hamcrest.Matchers.not
 import org.json.JSONObject
+import androidx.lifecycle.lifecycleScope
+import io.github.haige120.cloudreader.core.reader.BookEdition
+import io.github.haige120.cloudreader.core.reader.EpubProgressMap
+import io.github.haige120.cloudreader.core.reader.ReadingPlace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -221,6 +225,40 @@ class EpubReaderHostTest {
     private fun samePassage(before: Locator, after: Locator): Boolean =
         before.href == after.href && kotlin.math.abs((before.locations.progression ?: 0.0) - (after.locations.progression ?: 0.0)) < 0.08
 
+    @Test fun repeatedMatchSurvivesReflowAndBackWhileSeekCancelsSearch() = withReader("single") { reader ->
+        val position = requireNotNull(reader.host.positions)
+        val results = runBlocking { position.find.index.search("quiet page should") }
+        val hit = results.matches[57]
+        assertTrue("Opening may not write a rounded position", reader.writes.isEmpty())
+        reader.onMain { position.find.select(57, results) }
+        fun visible() = reader.javascript("""
+            (() => {
+                const r = window.cloudPassage?.range(${hit.place.offset}, ${hit.length});
+                if (!r || r.toString().toLowerCase() !== 'quiet page should') return false;
+                const b = r.getClientRects()[0];
+                return b && b.top < innerHeight && b.bottom > 0 && b.left < innerWidth && b.right > 0;
+            })()
+        """.trimIndent()) == "true"
+        reader.await("Occurrence 58 must be visible and checkpointed") { reader.writes.isNotEmpty() && visible() }
+        val (value, location) = reader.writes.last()
+        assertEquals(hit.place, ReadingPlace.decode(location, reader.edition, value))
+        assertTrue(value > .3)
+        reader.onMain { reader.host.applyAppearance(reader.host.appearance.copy(layout = "scroll", fontSize = 30)) }
+        reader.await("The selected passage must survive scrolling mode") {
+            reader.javascript("scrollY>0 && document.scrollingElement.scrollHeight>innerHeight") == "true" && visible()
+        }
+        assertEquals(1, reader.writes.size)
+        reader.onMain { position.find.select(70); position.find.back() }
+        reader.await("Back must supersede a pending jump and restore the opening") {
+            reader.writes.size >= 2 && reader.writes.last().first == 0.0 && reader.javascript("scrollY<2") == "true"
+        }
+        reader.onMain { position.find.select(58, results); position.seek(.71) }
+        reader.await("An explicit seek has priority over a search result") {
+            reader.writes.last().first == .71 && reader.javascript("scrollY>innerHeight") == "true"
+        }
+        reader.onMain { assertFalse(position.find.active) }
+    }
+
     private fun withReader(layout: String = "scroll", block: (FixtureReader) -> Unit) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val directory = File(context.cacheDir, "epub-host-ui-${java.util.UUID.randomUUID()}").apply { mkdirs() }
@@ -247,7 +285,10 @@ class EpubReaderHostTest {
                         onLocatorChanged = {},
                         onHighlight = { text, anchor -> reader.highlight = text to anchor },
                     )
-                    reader.host.attach(publication, initialLocator = null, appearance = EpubReaderAppearance(theme = "light", layout = layout))
+                    reader.edition = BookEdition.read(file).token
+                    val positions = EpubReadingPosition(activity.lifecycleScope, publication, file, reader.edition,
+                        EpubProgressMap.read(file), 0.0, null) { value, location -> reader.writes.add(value to location) }
+                    reader.host.attach(publication, positions.initialLocator, EpubReaderAppearance(theme = "light", layout = layout), positions)
                 }
                 try {
                     reader.await("The real EPUB document must finish loading", 20_000) { reader.css().optInt("paragraphs") >= 80 }
@@ -268,6 +309,8 @@ class EpubReaderHostTest {
         private val chrome: NativeReaderChrome,
     ) {
         lateinit var host: EpubReaderHost
+        lateinit var edition: String
+        val writes: MutableList<Pair<Double, String>> = Collections.synchronizedList(mutableListOf())
         @Volatile var highlight: Pair<String, Rect?> = "" to null
         val changes: MutableMap<String, String> = Collections.synchronizedMap(mutableMapOf())
 

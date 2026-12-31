@@ -28,12 +28,19 @@ internal class ReaderSessions(private val scope: CoroutineScope, private val dao
     private val commit = Mutex()
     private val sessions = mutableMapOf<String, WeakReference<ReaderSession>>()
 
-    fun create(bookId: String): ReaderSession {
+    fun create(book: BookRecord) = create(book.id, book.progress, book.fileName)
+
+    fun create(bookId: String, progressAtOpen: Double? = null, fileName: String? = null): ReaderSession {
+        var expected = progressAtOpen
         lateinit var session: ReaderSession
         session = ReaderSession(bookId, scope, ReaderProgressWriter { id, progress, location ->
             commit.withLock {
                 if (current(id) !== session) return@withLock
-                dao.setProgressIfNeeded(id, progress, location, nowFoundationSeconds())
+                if (dao.setProgressIfNeeded(id, progress, location, nowFoundationSeconds(), expected, fileName)) {
+                    if (expected != null) expected = progress
+                } else synchronized(sessions) {
+                    if (sessions[id]?.get() === session) sessions.remove(id)
+                }
             }
         })
         synchronized(sessions) {
@@ -56,8 +63,6 @@ internal class ReaderSessions(private val scope: CoroutineScope, private val dao
         }
     }
 }
-
-private fun BookRecord.forAgent() = AgentBook(id, title, progress, modifiedAt, lastOpenedAt)
 
 /** The native preview activities are children of MainActivity. Never bring a background app forward. */
 internal class AndroidAgentLibrary(
@@ -90,6 +95,14 @@ internal class AndroidAgentLibrary(
         if ((foreground !== activity && reader() == null) || foreground?.isFinishing == true) throw AgentFailure("busy")
     }
     override fun activeBookId() = reader()?.intent?.getStringExtra("book_id") ?: currentText()
+    private suspend fun BookRecord.forAgent() = withContext(Dispatchers.IO) {
+        val display = if (format == "epub") {
+            runCatching { app.library.files.epub(requireNotNull(app.library.fileFor(this@forAgent))).display(progress) }
+                .getOrDefault(progress)
+        } else progress
+        AgentBook(id, title, display, modifiedAt, lastOpenedAt)
+    }
+
     override suspend fun books(): List<AgentBook> {
         app.ready.await()
         activeBookId()?.let { app.sessions.flush(it) }
@@ -116,8 +129,14 @@ internal class AndroidAgentLibrary(
         return book.forAgent()
     }
     override suspend fun move(bookId: String, fraction: Double, expectedRevision: String): AgentBook {
-        resolve(bookId)
-        val saved = app.sessions.move(bookId, fraction, expectedRevision)
+        val book = resolve(bookId)
+        if (book.modifiedAt.toString() != expectedRevision) throw AgentFailure("conflict")
+        val portable = if (book.format == "epub") withContext(Dispatchers.IO) {
+            runCatching { app.library.files.epub(requireNotNull(app.library.fileFor(book))).portable(fraction) }
+                .getOrElse { throw AgentFailure("unavailable") }
+        } else fraction
+        requireVisible()
+        val saved = app.sessions.move(bookId, portable, expectedRevision)
         if (bookId == activeBookId()) show(saved)
         return saved.forAgent()
     }

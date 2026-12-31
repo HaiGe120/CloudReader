@@ -33,7 +33,8 @@ import javax.swing.*
 
 @Composable
 fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secrets: DesktopSecrets, appDark: Boolean, onClose: () -> Unit,
-    onPosition: (Double,String) -> Unit, onAsk: (String, String) -> Unit, onFavorite: (Boolean) -> Unit = {}) = key(book.id) {
+    onPosition: (Double,String) -> Unit, onAsk: (String, String) -> Unit, onFavorite: (Boolean) -> Unit = {},
+    onAnchor: (Double, String) -> Unit = { _, _ -> }) = key(book.id) {
     val fixed = book.format == BookFormat.PDF || book.format == BookFormat.CBZ
     var translation by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -84,13 +85,18 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     }
     val latestAsk by rememberUpdatedState(onAsk)
     val latestPosition by rememberUpdatedState(onPosition)
+    val latestAnchor by rememberUpdatedState(onAnchor)
     val overlay = remember(attempt) {
         if (book.format == BookFormat.CBZ || !settings.get(TRANSLATE_WORDS).toBoolean()) null
         else DesktopTranslationLayer(settings) { word, language -> translateDesktopWord(settings, secrets, word, language) }
     }
     DisposableEffect(overlay) { onDispose { overlay?.close() } }
     val actions = remember(overlay) {
-        ReaderActions(toggle = { controls = !controls }, ask = { text, nearby -> latestAsk(text, nearby) },
+        ReaderActions(toggle = { controls = !controls }, checkpoint = { fraction, location ->
+            progress = fraction
+            latestPosition(fraction, location)
+        }, anchor = { value, location -> latestAnchor(value, location) },
+            ask = { text, nearby -> latestAsk(text, nearby) },
             translate = { overlay?.clear(); translation = ReaderTranslation.englishWord(it) ?: it.trim() },
             highlight = overlay?.let { layer ->
                 { selection ->
@@ -118,10 +124,8 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
             } else if (publication != null) {
                 DisposableEffect(publication) {
                     var active = true
-                    val update: (Double, String) -> Unit = { fraction, location ->
-                        progress = fraction
+                    val update: (Double, String) -> Unit = { _, _ ->
                         chapter = (host as? ReflowDesktopHost)?.chapterIndex ?: 0
-                        latestPosition(fraction, location)
                     }
                     // On cold startup JFXPanel pumps the Swing event queue while starting
                     // WebKit. Creating it inside a Compose frame can re-enter the renderer.
@@ -146,11 +150,31 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                 if (reader == null) {
                     CircularProgressIndicator()
                 } else {
+                    val finder = reader.find
+                    if (finder != null) {
+                        FindInBookDialog(finder)
+                        DisposableEffect(finder) {
+                            val keys = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                            val shortcut = java.awt.KeyEventDispatcher { event ->
+                                if (event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
+                                    event.keyCode == java.awt.event.KeyEvent.VK_F && (event.isControlDown || event.isMetaDown) &&
+                                    reader.component.isShowing && SwingUtilities.getWindowAncestor(reader.component)?.isActive == true) {
+                                    finder.open()
+                                    true
+                                } else false
+                            }
+                            keys.addKeyEventDispatcher(shortcut)
+                            onDispose { keys.removeKeyEventDispatcher(shortcut) }
+                        }
+                    }
+                    val displayProgress = publication.progressMap?.display(progress) ?: progress
                     val header = rememberUpdatedState<@Composable () -> Unit> {
                         MaterialTheme(colorScheme = chrome) {
-                            ReaderHeader(book.title, favorite, onClose, onAsk = { reader.selection(actions.ask) },
+                            if (finder?.active == true) MatchBar(finder)
+                            else ReaderHeader(book.title, favorite, onClose, onAsk = { reader.selection(actions.ask) },
                                 onFavorite = { favorite = !favorite; onFavorite(favorite) },
                                 onAppearance = { appearanceOpen = true }, onHide = { controls = false },
+                                onFind = finder?.let { it::open },
                                 onTranslate = if (book.format != BookFormat.CBZ) {
                                     { reader.selectedText(actions.translate) }
                                 } else null)
@@ -158,8 +182,12 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                     }
                     val footer = rememberUpdatedState<@Composable () -> Unit> {
                         MaterialTheme(colorScheme = chrome) {
-                            if (!controls) CompactReadingProgress(progress) { controls = true }
-                            else ReaderNavigation(progress, status.substringAfterLast(" · "), reader::previous, reader::next, reader::seek,
+                            if (!controls) CompactReadingProgress(displayProgress) { controls = true }
+                            else ReaderNavigation(displayProgress, status.substringAfterLast(" · "), reader::previous, reader::next,
+                                onSeek = { value ->
+                                    finder?.dismiss()
+                                    reader.seek(publication.progressMap?.portable(value) ?: value)
+                                },
                                 extra = when {
                                     fixed -> { { ZoomControls(reader) } }
                                     reader is ReflowDesktopHost && publication.chapters.size > 1 -> { {
@@ -179,7 +207,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                         reader.appearance(resolved)
                         overlay?.theme(paper.luminance() < .179f)
                         val surface = if (it is LinuxReaderPanel) it.surface else it as ReaderSurface
-                        surface.update(controls, Color.decode(resolved.paperColor()))
+                        surface.update(controls || finder?.active == true, Color.decode(resolved.paperColor()))
                     }, background = paper)
                 }
             }
@@ -280,7 +308,7 @@ private fun ZoomControls(reader: DesktopReaderHost) {
 internal fun plainTextDocument(title: String, text: String): String {
     fun escape(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     val attribute = escape(title).replace("\"", "&quot;")
-    return """<html><head><meta charset="utf-8"><style>article::before{content:attr(data-title);display:block;margin-bottom:1.55em}</style></head><body><article data-title="$attribute" style="white-space:pre-wrap">${escape(text)}</article></body></html>"""
+    return """<!DOCTYPE html><html><head><meta charset="utf-8"><style>article::before{content:attr(data-title);display:block;margin-bottom:1.55em}</style></head><body><article data-title="$attribute" style="white-space:pre-wrap">${escape(text)}</article></body></html>"""
 }
 
 internal fun DesktopSettings.readerAppearance() = ReadingAppearance(
@@ -314,6 +342,8 @@ internal fun ReadingAppearance.inkColor() = when (theme) {
 
 internal data class ReaderActions(
     val toggle: () -> Unit = {},
+    val checkpoint: (Double, String) -> Unit = { _, _ -> },
+    val anchor: (Double, String) -> Unit = { _, _ -> },
     val ask: (String, String) -> Unit = { _, _ -> },
     val translate: (String) -> Unit = {},
     val highlight: ((DesktopHighlight?) -> Unit)? = null,
@@ -323,6 +353,7 @@ internal data class ReaderActions(
 
 internal interface DesktopReaderHost : AutoCloseable {
     val component: JComponent
+    val find: FindInBookState? get() = null
     fun next()
     fun previous()
     fun seek(progress: Double)

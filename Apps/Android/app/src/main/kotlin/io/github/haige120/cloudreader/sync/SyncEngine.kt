@@ -88,7 +88,7 @@ class SyncEngine(
             val destinations = preferences.selectedProviders.first().toList().sorted()
             runSelectedDestinations(destinations) { provider ->
                 val store = (storeFactory ?: ::makeStore).invoke(provider)
-                withRemoteStore(store, ::syncOnce)
+                withRemoteStore(store) { syncOnce(it, provider) }
             }
         }
     }
@@ -108,16 +108,19 @@ class SyncEngine(
 
     private suspend fun CloudReaderPreferences.cachedFolderUri(): String? = get("folder.treeUri")
 
-    private suspend fun syncOnce(store: RemoteBookStore): Pair<Int, Int> {
+    internal suspend fun syncOnce(
+        store: RemoteBookStore, provider: String,
+        stateDirectory: java.io.File = java.io.File(context.filesDir, "CloudReader"),
+    ): Pair<Int, Int> {
         val remoteBytes = store.read("manifest.json")
         // Run the shared JVM contract preflight before the Android adapter
         // applies its Room/local-file merge. This keeps wire safety rules in
         // one implementation while preserving the Android storage boundary.
         remoteBytes?.let { SharedSyncCodec.manifestFromJson(it) }
         var remote = remoteBytes?.let(SyncCodec::manifestFromJson) ?: SyncManifest(updatedAt = clock())
-        val recovery = SyncRecoveryStore(java.io.File(context.filesDir, "CloudReader/sync-recovery-v1.json"))
+        val recovery = SyncRecoveryStore(java.io.File(stateDirectory, "sync-recovery-v1.json"))
         val (rootUnknown, rootConflicts) = SyncOpaqueManifestStore(
-            java.io.File(context.filesDir, "CloudReader/sync-opaque-v1.json"),
+            java.io.File(stateDirectory, "sync-opaque-v1.json"),
         ).merge(remote.unknown)
         recovery.append(rootConflicts)
         remote = remote.copy(unknown = rootUnknown)
@@ -150,12 +153,16 @@ class SyncEngine(
             recovery.append(result.recovery)
             result.primary?.let { remoteByID[id] = SyncedBook(it.book, it.sha256, it.entryUnknown) }
         }
-        val remoteContent = mutableMapOf<String, ByteArray>()
+        val deletedAt = remote.deletions.groupBy { it.bookID }.mapValues { entry -> entry.value.maxOf { it.deletedAt } }
         for ((id, item) in remoteByID) {
-            val local = dao.book(id)
-            val localDomain = local?.toDomain()
+            var localDomain = dao.book(id)?.toDomain()
             val localFile = localDomain?.let(library::fileFor)
-            val localHash = localFile?.takeIf { it.isFile }?.let { SyncEngine.sha256(it.readBytes()) }
+            val localHash = localFile?.let(library.files::digest)
+            if (localDomain != null && localHash == item.sha256 && groupedRemote[id]?.size == 1 &&
+                localDomain.modifiedAt > item.book.modifiedAt && MergePolicy.survives(item.book.modifiedAt, deletedAt[id])) {
+                localDomain = library.reconcileMetadata(localDomain, item.book)
+                if (localDomain == null || library.fileFor(localDomain) != localFile) continue
+            }
             val selected = if (localDomain != null && localHash != null) {
                 val merged = MergePolicy.mergeBooks(listOf(
                     // Local managed filenames differ per device; normalize them to the wire candidate before tie-breaking.
@@ -165,8 +172,6 @@ class SyncEngine(
                 recovery.append(merged.recovery)
                 merged.primary
             } else MergePolicy.BookCandidate(item.book, item.sha256, item.unknown)
-            val selectedMetadataDiffers = selected != null && localDomain != null &&
-                MergePolicy.portableBookMetadata(selected.book) != MergePolicy.portableBookMetadata(localDomain)
             val selectedNeedsApply = selected != null && (
                 localDomain == null || selected.book.modifiedAt > localDomain.modifiedAt ||
                     MergePolicy.equalTimeBookCandidateDiffers(localDomain, selected, localHash)
@@ -177,75 +182,69 @@ class SyncEngine(
                 if (!MergePolicy.survives(candidate.book.modifiedAt, deletion?.deletedAt)) continue
                 require(candidate.sha256.matches(Regex("[0-9a-f]{64}"))) { "${candidate.book.title} has an invalid SHA-256 value in the destination index." }
                 val equalTimeSelection = localDomain?.modifiedAt == candidate.book.modifiedAt
-                val metadataOnly = equalTimeSelection && localHash == candidate.sha256 && selectedMetadataDiffers
-                val data = if (metadataOnly) localFile.readBytes() else store.read(SyncCodec.bookObjectName(candidate.book))
-                    ?: throw IllegalStateException("${candidate.book.title} is listed in the sync index but its book file is missing.")
-                require(sha256(data).equals(candidate.sha256, ignoreCase = true)) { "${candidate.book.title} failed its SHA-256 check." }
-                // installSyncedBook checks the latest durable row again after the remote read suspension.
+                val metadataOnly = localHash == candidate.sha256 && localDomain?.format == candidate.book.format
                 val installed = if (metadataOnly) {
                     library.updateSyncedBookMetadata(candidate.book, requireNotNull(localDomain))
-                } else library.installSyncedBook(
-                    candidate.book, data, expectedCurrent = if (equalTimeSelection) localDomain else null,
-                    allowEqualTimeReplacement = equalTimeSelection,
-                )
-                val latest = dao.book(id)?.toDomain()
-                val latestBytes = latest?.let(library::fileFor)?.takeIf { it.isFile }?.readBytes()
-                val latestHash = latestBytes?.let(::sha256)
-                if (installed || (latest?.modifiedAt == candidate.book.modifiedAt && latestHash == candidate.sha256 &&
-                        MergePolicy.portableBookMetadata(latest) == MergePolicy.portableBookMetadata(candidate.book))) {
-                    remoteContent[id] = if (installed) data else requireNotNull(latestBytes)
-                } else if (latest?.modifiedAt == candidate.book.modifiedAt &&
-                    (latestHash != candidate.sha256 || MergePolicy.portableBookMetadata(latest) != MergePolicy.portableBookMetadata(candidate.book))) {
-                    throw IllegalStateException("${candidate.book.title} changed locally during equal-time sync. The candidate was saved for local recovery.")
+                } else {
+                    val data = store.read(SyncCodec.bookObjectName(candidate.book))
+                        ?: error("Missing remote file for " + candidate.book.title)
+                    require(sha256(data) == candidate.sha256) { "Downloaded content failed verification." }
+                    check(localFile?.let(library.files::digest) == localHash) { "A local file changed during sync." }
+                    library.installSyncedBook(candidate.book, data, expectedCurrent = localDomain,
+                        allowEqualTimeReplacement = equalTimeSelection)
+                }
+                if (!installed) {
+                    val latest = dao.book(id)
+                    if (latest != null && latest.modifiedAt > candidate.book.modifiedAt) continue
+                    if (!MergePolicy.survives(candidate.book.modifiedAt, dao.bookDeletion(id)?.deletedAt)) continue
+                    error("The local copy changed during sync. Try again.")
                 }
             }
         }
 
-        val localSnapshot = library.snapshot()
-        val localByID = localSnapshot.books.associateBy { canonicalUUID(it.id) }
-        val mergedRecords = linkedMapOf<String, BookRecord>()
-        remoteByID.forEach { (id, item) -> mergedRecords[id] = item.book }
-        localByID.forEach { (id, book) ->
-            val existing = mergedRecords[id]
-            if (existing == null || book.modifiedAt > existing.modifiedAt) mergedRecords[id] = book
-            else if (book.modifiedAt == existing.modifiedAt) {
-                val localFile = library.fileFor(book)
-                val localHash = localFile?.takeIf { it.isFile }?.let { sha256(it.readBytes()) }
-                val remote = remoteByID[id]
-                if (localHash != null && remote != null) {
+        // Resnapshot after suspending uploads. Never publish metadata for unverified bytes.
+        val available = remoteByID.values.associate { SyncCodec.bookObjectName(it.book) to it.sha256 }.toMutableMap()
+        var selectedBooks: List<SyncedBook>? = null
+        var tombstones = emptyList<io.github.haige120.cloudreader.domain.BookTombstone>()
+        for (attempt in 1..3) {
+            val snapshot = library.snapshot()
+            val merged = MergePolicy.mergeBookTombstones(remote.deletions + snapshot.bookDeletions)
+            tombstones = merged.first
+            recovery.append(merged.second)
+            val deleted = tombstones.associateBy { it.bookID }
+            val out = mutableListOf<SyncedBook>()
+            var transferred = false
+            for (book in snapshot.books) {
+                val id = canonicalUUID(book.id)
+                if (!MergePolicy.survives(book.modifiedAt, deleted[id]?.deletedAt)) continue
+                val peer = remoteByID[id]
+                val file = library.fileFor(book) ?: error("The local file is missing for " + book.title)
+                val hash = library.files.digest(file)
+                val name = SyncCodec.bookObjectName(book)
+                if (available[name] != hash) {
+                    val bytes = file.readBytes()
+                    check(sha256(bytes) == hash) { "A book changed before upload. Try syncing again." }
+                    store.write(name, bytes)
+                    available[name] = hash
+                    transferred = true
+                }
+                val fields = peer?.unknown ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                val wireBook = if (peer == null) book else {
                     val result = MergePolicy.mergeBooks(listOf(
-                        MergePolicy.BookCandidate(book.copy(fileName = remote.book.fileName), localHash),
-                        MergePolicy.BookCandidate(existing, remote.sha256, remote.unknown),
+                        MergePolicy.BookCandidate(book.copy(fileName = peer.book.fileName), hash),
+                        MergePolicy.BookCandidate(peer.book, peer.sha256, peer.unknown),
                     ))
-                    recovery.append(result.recovery)
-                    result.primary?.let { mergedRecords[id] = it.book }
-                } else if (MergePolicy.canonical(SyncCodec.bookToJson(book)) < MergePolicy.canonical(SyncCodec.bookToJson(existing))) mergedRecords[id] = book
+                    val winner = requireNotNull(result.primary)
+                    check(winner.sha256 == hash && winner.book.modifiedAt <= book.modifiedAt) {
+                        "A newer remote edition is pending. Try syncing again."
+                    }
+                    book.copy(unknownJson = winner.book.unknownJson)
+                }
+                out += SyncedBook(wireBook, hash, fields)
             }
+            if (!transferred) { selectedBooks = out; break }
         }
-
-        val (tombstones, bookTombstoneRecovery) = MergePolicy.mergeBookTombstones(remote.deletions + localSnapshot.bookDeletions)
-        recovery.append(bookTombstoneRecovery)
-        val deletionByID = tombstones.associateBy { it.bookID }
-        val outBooks = mutableListOf<SyncedBook>()
-        for ((id, book) in mergedRecords) {
-            if (deletionByID[id]?.deletedAt?.let { it >= book.modifiedAt } == true) continue
-            val local = localByID[id]
-            val content = if (local != null && local.modifiedAt > (remoteByID[id]?.book?.modifiedAt ?: Double.NEGATIVE_INFINITY)) {
-                library.fileFor(local)?.readBytes()
-            } else if (local != null && local.modifiedAt == remoteByID[id]?.book?.modifiedAt) {
-                val localBytes = library.fileFor(local)?.readBytes()
-                val localHash = localBytes?.let(::sha256)
-                if (localHash == remoteByID[id]?.sha256) localBytes else remoteContent[id] ?: store.read(SyncCodec.bookObjectName(book))
-            } else remoteContent[id] ?: remoteByID[id]?.let { store.read(SyncCodec.bookObjectName(it.book)) }
-            if (content == null) {
-                throw IllegalStateException("${book.title} is in your library, but its local file is missing or unreadable. The destination index was left unchanged.")
-            }
-            val hash = sha256(content)
-            if (remoteByID[id]?.sha256?.equals(hash, ignoreCase = true) != true) {
-                store.write(SyncCodec.bookObjectName(book), content)
-            }
-            outBooks += SyncedBook(book, hash, remoteByID[id]?.unknown ?: kotlinx.serialization.json.JsonObject(emptyMap()))
-        }
+        val outBooks = checkNotNull(selectedBooks) { "The library kept changing during sync. Try again." }
 
         val (chatTombstones, chatTombstoneRecovery) = MergePolicy.mergeConversationTombstones(
             remote.conversationDeletions + dao.conversationDeletions().map { it.toDomain() },
@@ -261,6 +260,7 @@ class SyncEngine(
             deletions = tombstones, conversations = outChats, conversationDeletions = chatTombstones,
         )
         store.write("manifest.json", SyncCodec.manifestToJson(manifest).toString().toByteArray(Charsets.UTF_8))
+        outBooks.forEach { library.published(it.book, provider) }
         return outBooks.size to outChats.size
     }
 

@@ -7,6 +7,7 @@ import io.github.haige120.cloudreader.domain.BookTombstone
 import io.github.haige120.cloudreader.domain.ConversationTombstone
 import io.github.haige120.cloudreader.domain.canonicalUUID
 import java.io.File
+import io.github.haige120.cloudreader.core.application.recoveryConflicts
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -212,10 +213,13 @@ internal class SyncRecoveryStore(private val file: File) {
     private val json = Json { prettyPrint = false }
 
     @Synchronized fun append(candidates: List<JsonObject>) {
-        if (candidates.isEmpty()) return
-        val old = runCatching { json.parseToJsonElement(file.readText()).let { it as? kotlinx.serialization.json.JsonArray } ?: kotlinx.serialization.json.JsonArray(emptyList()) }
-            .getOrDefault(kotlinx.serialization.json.JsonArray(emptyList()))
-        val values = (old + candidates).distinctBy(MergePolicy::canonical).sortedWith(MergePolicy::compareCanonical)
+        val additions = recoveryConflicts(candidates)
+        if (additions.isEmpty()) return
+        val old = if (file.exists()) json.parseToJsonElement(file.readText()) as kotlinx.serialization.json.JsonArray
+            else kotlinx.serialization.json.JsonArray(emptyList())
+        val previous = old.mapTo(hashSetOf(), MergePolicy::canonical)
+        if (additions.all { MergePolicy.canonical(it) in previous }) return
+        val values = (old + additions).distinctBy(MergePolicy::canonical).sortedWith(MergePolicy::compareCanonical)
         file.parentFile?.mkdirs()
         val temporary = File(requireNotNull(file.parentFile), ".${file.name}.tmp")
         temporary.writeText(json.encodeToString(kotlinx.serialization.json.JsonArray.serializer(), kotlinx.serialization.json.JsonArray(values)))

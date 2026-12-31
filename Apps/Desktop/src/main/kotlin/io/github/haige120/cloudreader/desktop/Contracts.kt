@@ -50,11 +50,13 @@ data class BookRecord(
     val author: String? = null,
     val localLocation: String? = null,
     val unknownJson: String = "{}",
+    val briefDescription: String? = null,
+    val addedAt: Double = importedAt.toEpochMilli() / 1000.0 - 978_307_200.0,
 )
 
 fun BookRecord.portable() = io.github.haige120.cloudreader.core.model.BookRecord(
-    io.github.haige120.cloudreader.core.model.canonicalUUID(id.value), title, author, fileName = sourcePath.fileName.toString(), format = format.extension,
-    addedAt = importedAt.toEpochMilli() / 1000.0 - 978_307_200.0, lastOpenedAt = lastOpenedAt,
+    io.github.haige120.cloudreader.core.model.canonicalUUID(id.value), title, author, briefDescription, fileName = sourcePath.fileName.toString(), format = format.extension,
+    addedAt = addedAt, lastOpenedAt = lastOpenedAt,
     progress = progress, isBookmarked = isFavorite, modifiedAt = modifiedAt,
     localLocation = localLocation ?: if (textOffset > 0) "txt:$textOffset" else null, unknownJson = unknownJson,
 )

@@ -47,6 +47,8 @@ internal class EpubReaderHost(
         private set
     var appearance: EpubReaderAppearance = EpubReaderAppearance()
         private set
+    internal var positions: EpubReadingPosition? = null
+        private set
     private var locatorJob: Job? = null
     private var seekJob: Job? = null
     private var contentsDialog: Dialog? = null
@@ -55,7 +57,9 @@ internal class EpubReaderHost(
     private var closed = false
     private val selection = WebSelectionObserver(activity, { navigator?.publicationView }, onHighlight)
 
-    fun attach(publication: Publication, initialLocator: Locator?, appearance: EpubReaderAppearance) {
+    fun attach(publication: Publication, initialLocator: Locator?, appearance: EpubReaderAppearance,
+               positions: EpubReadingPosition? = null) {
+        this.positions = positions
         check(navigator == null && !closed)
         this.appearance = appearance
         val factory = EpubNavigatorFactory(publication).createFragmentFactory(
@@ -116,12 +120,16 @@ internal class EpubReaderHost(
         }
         val reader = activity.supportFragmentManager.findFragmentByTag(NAVIGATOR_TAG) as EpubNavigatorFragment
         navigator = reader
+        positions?.attach(reader, chrome, appearance.layout == "scroll")
         // Readium handles links and selections before dispatching unhandled publication taps.
         reader.addInputListener(object : InputListener {
             override fun onTap(event: TapEvent): Boolean {
                 val surface = reader.publicationView
                 if (this@EpubReaderHost.appearance.layout != "scroll" &&
-                    !isReaderChromeCenterTap(event.point.x, surface.width)) return false
+                    !isReaderChromeCenterTap(event.point.x, surface.width)) {
+                    positions?.userMovement()
+                    return false
+                }
                 chrome.toggleControls()
                 return true
             }
@@ -148,10 +156,17 @@ internal class EpubReaderHost(
                         val title = titles[chapter]?.title ?: readingOrder[index].title
                         chrome.setChapter(title?.takeIf(String::isNotBlank) ?: "Contents", index, readingOrder.size) {
                             seekJob?.cancel()
+                            positions?.find?.dismiss()
+                            positions?.userMovement()
                             reader.go(readingOrder[it], false)
                         }
                     }
                     normalizeChapter(publication)
+                }
+                if (positions != null) {
+                    positions.onLocator(locator)
+                    onLocatorChanged(locator)
+                    return@collect
                 }
                 val progress = locator.locations.totalProgression ?: locator.locations.progression ?: 0.0
                 chrome.setNavigation(progress, canPrevious = progress > 0, canNext = progress < 1,
@@ -201,6 +216,8 @@ internal class EpubReaderHost(
             .setTitle("Table of contents")
             .setSingleChoiceItems(entries.map { it.second }.toTypedArray(), selected) { dialog, index ->
                 seekJob?.cancel()
+                positions?.find?.dismiss()
+                positions?.userMovement()
                 if (reader.go(entries[index].first, false)) dialog.dismiss()
                 else Toast.makeText(activity, "Could not open that chapter.", Toast.LENGTH_SHORT).show()
             }
@@ -213,6 +230,7 @@ internal class EpubReaderHost(
         this.appearance = appearance
         // Readium keeps its current locator while reflowing to the new preferences.
         navigator?.submitPreferences(appearance.toReadiumPreferences(systemDark(), wideScreen()))
+        positions?.onReflow(appearance.layout == "scroll")
         applyColors()
     }
 
@@ -239,6 +257,8 @@ internal class EpubReaderHost(
 
     fun close() {
         closed = true
+        positions?.close()
+        positions = null
         selection.stop()
         seekJob?.cancel()
         contentsDialog?.dismiss()

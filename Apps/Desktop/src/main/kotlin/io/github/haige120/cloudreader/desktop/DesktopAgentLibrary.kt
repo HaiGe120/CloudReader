@@ -18,7 +18,12 @@ internal class DesktopAgentLibrary(
     private val canControl: () -> Boolean,
     private val changed: () -> Unit,
 ) : AgentLibrary {
-    private fun BookRecord.summary() = AgentBook(canonicalUUID(id.value), title, progress, modifiedAt, lastOpenedAt)
+    private fun BookRecord.summary(): AgentBook {
+        val display = if (format == BookFormat.EPUB) {
+            runCatching { repository.files.epub(sourcePath.toFile()).display(progress) }.getOrDefault(progress)
+        } else progress
+        return AgentBook(canonicalUUID(id.value), title, display, modifiedAt, lastOpenedAt)
+    }
 
     override suspend fun books() = withContext(Dispatchers.IO) { repository.books().map { it.summary() } }
 
@@ -48,7 +53,7 @@ internal class DesktopAgentLibrary(
         }
         display(book)
         changed()
-        return book.summary()
+        return withContext(Dispatchers.IO) { book.summary() }
     }
 
     override suspend fun move(bookId: String, fraction: Double, expectedRevision: String): AgentBook {
@@ -58,12 +63,18 @@ internal class DesktopAgentLibrary(
             synchronized(repository) {
                 val current = readable(bookId)
                 ensureActive()
-                repository.moveIfCurrent(current.id, fraction, expectedRevision) ?: throw AgentFailure("conflict")
+                if (current.modifiedAt.toString() != expectedRevision) throw AgentFailure("conflict")
+                val portable = if (current.format == BookFormat.EPUB) {
+                    runCatching { repository.files.epub(current.sourcePath.toFile()).portable(fraction) }
+                        .getOrElse { throw AgentFailure("unavailable") }
+                } else fraction
+                ensureActive()
+                repository.moveIfCurrent(current.id, portable, expectedRevision) ?: throw AgentFailure("conflict")
             }
         }
         // Rebuild only the matching reader. Moving another book leaves the foreground one alone.
         if (activeBookId().equals(bookId, ignoreCase = true)) display(book)
         changed()
-        return book.summary()
+        return withContext(Dispatchers.IO) { book.summary() }
     }
 }

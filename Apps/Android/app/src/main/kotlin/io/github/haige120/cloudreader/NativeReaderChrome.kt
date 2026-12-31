@@ -12,6 +12,12 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.KeyEvent
+import androidx.compose.ui.platform.ComposeView
+import io.github.haige120.cloudreader.ui.CloudReaderTheme
+import io.github.haige120.cloudreader.ui.FindInBookDialog
+import io.github.haige120.cloudreader.ui.FindInBookState
+import io.github.haige120.cloudreader.ui.MatchBar
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -75,6 +81,9 @@ internal class NativeReaderChrome(
         setSingleLine()
         setPadding(0, 0, dp(4), 0)
     }
+    private val findAction = action("", "Find in Book", FIND).apply { visibility = View.GONE }
+    private var matchView: ComposeView? = null
+    private var finder: FindInBookState? = null
     private val selectionAction = action("", "Ask AI about this book", SPARKLES).apply { visibility = View.GONE }
     private val favoriteAction = action("", "Add to favorites", BOOKMARK).apply {
         textSize = 22f
@@ -205,6 +214,7 @@ internal class NativeReaderChrome(
         toolbar.addView(back, button())
         toolbar.addView(title, LinearLayout.LayoutParams(0, dp(44), 1f))
         title.gravity = Gravity.CENTER_VERTICAL
+        toolbar.addView(findAction, button())
         toolbar.addView(selectionAction, button())
         toolbar.addView(favoriteAction, button())
         toolbar.addView(appearanceAction, button())
@@ -314,6 +324,29 @@ internal class NativeReaderChrome(
                 chapterRow.visibility == View.VISIBLE || translateAction.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
     }
 
+    fun setFind(state: FindInBookState) {
+        finder = state
+        findAction.visibility = View.VISIBLE
+        findAction.setOnClickListener { state.open() }
+        val overlay = matchView ?: ComposeView(activity).also {
+            matchView = it
+            place(it, 680, 12, Gravity.TOP)
+        }
+        overlay.setContent {
+            CloudReaderTheme {
+                FindInBookDialog(state)
+                MatchBar(state)
+            }
+        }
+    }
+
+    fun handleFind(event: KeyEvent): Boolean {
+        val state = finder ?: return false
+        if (!event.isFindCommand()) return false
+        state.open()
+        return true
+    }
+
     fun setSelectionAction(available: Boolean, onClick: () -> Unit) {
         selectionAction.visibility = if (available) View.VISIBLE else View.GONE
         selectionAction.setOnClickListener { onClick() }
@@ -350,7 +383,7 @@ internal class NativeReaderChrome(
             }
             panel.elevation = dp(4).toFloat()
         }
-        listOf(title, back, collapse, selectionAction, favoriteAction, appearanceAction, contents,
+        listOf(title, back, collapse, findAction, selectionAction, favoriteAction, appearanceAction, contents,
             previous, next, previousChapter, nextChapter, translateAction, compactLabel).forEach { it.setTextColor(ink) }
         seek.progressTintList = ColorStateList.valueOf(accent)
         seek.thumbTintList = ColorStateList.valueOf(accent)
@@ -448,6 +481,7 @@ internal class NativeReaderChrome(
     /** Overlay controls and system insets must never count as publication taps. */
     fun containsContentPoint(rawX: Float, rawY: Float): Boolean =
         content.containsScreenPoint(rawX, rawY) &&
+            matchView?.containsScreenPoint(rawX, rawY) != true &&
             !toolbar.containsScreenPoint(rawX, rawY) && !navigation.containsScreenPoint(rawX, rawY)
 
     private fun action(label: String, description: String, path: String? = null) = object : AppCompatTextView(activity) {
@@ -498,10 +532,14 @@ internal class NativeReaderChrome(
         private const val LEFT = "M15.5 4L7.5 12L15.5 20"
         private const val RIGHT = "M8.5 4L16.5 12L8.5 20"
         private const val DOWN = "M5 9L12 16L19 9"
+        private const val FIND = "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21"
         private const val BOOKMARK = "M5 21V5Q5 3 7 3H17Q19 3 19 5V21L12 16Z"
         private const val SPARKLES = "M10 5C9 11 8 12 2 13C8 14 9 15 10 21C11 15 12 14 18 13C12 12 11 11 10 5Z M19 2V8 M16 5H22"
     }
 }
+
+internal fun KeyEvent.isFindCommand() = action == KeyEvent.ACTION_DOWN &&
+    keyCode == KeyEvent.KEYCODE_F && (isCtrlPressed || isMetaPressed)
 
 /** Observe native PDF gestures without taking their touch listener or consuming any event. */
 internal class ReaderContentTapObserver(

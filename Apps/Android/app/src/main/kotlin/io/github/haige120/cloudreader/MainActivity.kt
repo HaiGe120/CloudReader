@@ -74,6 +74,13 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
+    internal var openBookSearch: (() -> Unit)? = null
+
+    override fun onKeyShortcut(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (event.isFindCommand()) openBookSearch?.let { it(); return true }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
     private val cloudApp get() = application as CloudReaderApp
     var incomingImport by mutableStateOf<Pair<Long, List<android.net.Uri>>?>(null)
         private set
@@ -209,6 +216,14 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
         }
     }
     var readerGeneration by remember { mutableStateOf(0) }
+    LaunchedEffect(app.library) {
+        app.library.positionChanges.collect { incoming ->
+            if (readerContext?.book?.id == incoming.id && destination == MainDestination.LIBRARY) {
+                readerContext = ReaderContext(incoming, null, null)
+                readerGeneration++
+            }
+        }
+    }
     val latestOpen by androidx.compose.runtime.rememberUpdatedState<(BookRecord) -> Unit> { target ->
         destination = MainDestination.LIBRARY
         readerContext = null
@@ -303,6 +318,7 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                                                   }
                                               }
                                           },
+                                          onFinish = { book -> scope.launch { app.library.finish(book) } },
                                           onRemove = { book -> scope.launch { app.library.remove(book) } },
                                           onToggleFavorite = { book -> scope.launch { app.library.bookmark(book) } },
                                         ),

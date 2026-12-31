@@ -41,7 +41,14 @@ class PublicationReaderActivity:FragmentActivity(){
     private var fraction by mutableDoubleStateOf(0.0)
     private var pendingFragment: String? = null
     private var loading = false
-    private var sourceAnchor:Int?=null
+    private var edition = ""
+    private var place: ReadingPlace? = null
+    private var matchLength = 0
+    private var navigationPending = false
+    private var exactSeek: Double? = null
+    private var savedProgress by mutableDoubleStateOf(0.0)
+    private var finder: FindInBookState? = null
+    private var invalidated = false
     private var onStatus:(String)->Unit={}
     private var onControls:()->Unit={}
     private var appAppearance = "system"
@@ -54,6 +61,7 @@ class PublicationReaderActivity:FragmentActivity(){
         restoredComicPage=state?.getInt("reader.comic",-1)?.takeIf{it>=0}
         val restoredReflow=state?.getString("reader.reflow")
         val id=intent.getStringExtra("book_id")?:run{finish();return}
+        followRemoteMoves(id) { invalidated = true }
         lifecycleScope.launch{
             runCatching{
                 val record=app.database.libraryDao().book(id)?.toDomain()?:error("Book not found")
@@ -69,15 +77,34 @@ class PublicationReaderActivity:FragmentActivity(){
                     customBackground=app.preferences.get("reader.customBackground")?:"#fffdf7",
                     customForeground=app.preferences.get("reader.customForeground")?:"#292621",
                 ).validated()
-                session=app.sessions.create(record.id)
-                val publication=withContext(Dispatchers.IO){PublicationLoader.prepare(app.library.fileFor(record)?:error("The local file is missing"),File(cacheDir,"publications"),record.format)}
+                session=app.sessions.create(record)
+                val publication = withContext(Dispatchers.IO) {
+                    val file = app.library.fileFor(record) ?: error("The local file is missing")
+                    edition = BookEdition.read(file).token
+                    PublicationLoader.prepare(file, File(cacheDir, "publications"), record.format)
+                }
                 prepared=publication
                 app.library.opened(record)
                 val portablePosition=resumeReflowPosition(record.progress,publication.chapters.size)
-                val position = reflowPosition(restoredReflow ?: record.localLocation, publication.chapters.size)
-                chapter = position?.chapter ?: portablePosition.first
+                savedProgress = record.progress
+                val position = reflowPosition(record.localLocation, publication.chapters.size)
+                place = ReadingPlace.decode(restoredReflow, edition, savedProgress)
+                    ?: ReadingPlace.decode(record.localLocation, edition, savedProgress)
+                    ?: position?.sourceAnchor?.let { ReadingPlace(position.chapter, it) }
+                chapter = place?.section?.takeIf { it in publication.chapters.indices } ?: position?.chapter ?: portablePosition.first
                 fraction = position?.fraction ?: portablePosition.second
-                sourceAnchor = position?.sourceAnchor
+                if (publication.chapters.isNotEmpty()) {
+                    finder = FindInBookState(BookSearchIndex.prepared(publication), { ReadingPoint(savedProgress, place) },
+                        visit = { hit -> navigate(hit.place.section, 0.0, target = hit.place, length = hit.length) },
+                        restore = { point ->
+                            val (section, part) = resumeReflowPosition(point.progress, publication.chapters.size)
+                            navigate(point.place?.section ?: section, part, target = point.place, exact = point.progress)
+                        },
+                        clear = {
+                            matchLength = 0
+                            if (!loading) web?.evaluateJavascript("reader.clearMatch()", null)
+                        })
+                }
                 if (publication.images.isNotEmpty()) {
                     val savedPage = record.localLocation?.takeIf { it.startsWith("comic:") }?.substringAfter(':')?.toIntOrNull()
                     currentComicPage = (restoredComicPage ?: savedPage)?.takeIf { it in publication.images.indices }
@@ -114,7 +141,7 @@ class PublicationReaderActivity:FragmentActivity(){
         val pageStep = appearance.columns(screenWidth)
         val comic = publication.images.isNotEmpty()
         val progress = if (comic) imageIndex.toDouble() / maxOf(1, publication.images.lastIndex)
-            else (chapter + fraction) / publication.chapters.size
+            else savedProgress
         SideEffect { onStatus = { status = it }; onControls = { controls = !controls } }
         fun turn(direction: Int) {
             if (comic) requestedPage = (imageIndex + direction * pageStep).coerceIn(publication.images.indices)
@@ -133,14 +160,19 @@ class PublicationReaderActivity:FragmentActivity(){
                             ComicReaderContent(
                                 publication.images, appearance, screenWidth, imageIndex, requestedPage,
                                 onRequestHandled = { requestedPage = null },
-                                onPage = { page -> currentComicPage = page; imageIndex = page },
+                                onPage = { page ->
+                                    if (page != imageIndex) {
+                                        currentComicPage = page
+                                        imageIndex = page
+                                        session?.checkpoint(page.toDouble() / maxOf(1, publication.images.lastIndex), "comic:$page")
+                                    }
+                                },
                                 onTap = { controls = !controls }, modifier = Modifier.fillMaxSize(),
                             )
                             LaunchedEffect(imageIndex, pageStep) {
                                 val pages = comicSpread(imageIndex, publication.images.size, appearance, screenWidth)
                                 val label = if (pages.size == 2) "Pages ${pages.first() + 1}–${pages.last() + 1}" else "Page ${pages.first() + 1}"
                                 status = "$label of ${publication.images.size}"
-                                session?.checkpoint(progress, "comic:$imageIndex")
                             }
                         }else AndroidView(factory={context->WebView(context).apply{
                             web=this
@@ -184,8 +216,7 @@ class PublicationReaderActivity:FragmentActivity(){
                                         if (web !== view || id != page || Uri.parse(url).path != publication.chapters[chapter].file.absolutePath)
                                             return@evaluateJavascript
                                         configure()
-                                        val restore = pendingFragment?.let { "reader.restoreFragment(${org.json.JSONObject.quote(it)})" }
-                                            ?: sourceAnchor?.let { "reader.restoreSource($it)" } ?: "reader.restore($fraction)"
+                                        val restore = restoreCommand(pendingFragment)
                                         pendingFragment = null
                                         loading = false
                                         view.evaluateJavascript(
@@ -198,10 +229,13 @@ class PublicationReaderActivity:FragmentActivity(){
                             loadUrl(publication.chapters[chapter].file.toURI().toString())
                         }},modifier=Modifier.fillMaxSize())
                     }
-                    if (controls) {
+                    val find = finder
+                    if (find != null) FindInBookDialog(find)
+                    if (find?.active == true) MatchBar(find)
+                    else if (controls) {
                         ReaderHeader(record.title, favorite, { finish() }, { askAboutBook(record) },
                             { app.applicationScope.launch { app.library.bookmark(record) } },
-                            { appearanceOpen = true }, { controls = false })
+                            { appearanceOpen = true }, { controls = false }, onFind = find?.let { it::open })
                     }
                     Box(Modifier.align(Alignment.BottomCenter)) {
                         if (!controls) {
@@ -213,7 +247,8 @@ class PublicationReaderActivity:FragmentActivity(){
                                     if (comic) requestedPage = resumeComicPage(value, publication.images.size)
                                     else {
                                         val (target, position) = resumeReflowPosition(value, publication.chapters.size)
-                                        navigate(target, position)
+                                        find?.dismiss()
+                                        navigate(target, position, exact = value)
                                     }
                                 },
                                 canPrevious = if (comic) imageIndex > 0 else progress > 0,
@@ -237,7 +272,7 @@ class PublicationReaderActivity:FragmentActivity(){
                 text = {
                     LazyColumn {
                         itemsIndexed(publication.chapters) { index, entry ->
-                            TextButton(onClick = { contentsOpen = false; navigate(index, 0.0) }, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { contentsOpen = false; finder?.dismiss(); navigate(index, 0.0) }, modifier = Modifier.fillMaxWidth()) {
                                 Text((if (index == chapter) "✓ " else "") + entry.title)
                             }
                         }
@@ -320,18 +355,31 @@ class PublicationReaderActivity:FragmentActivity(){
         web?.setBackgroundColor(palette.background)
         web?.evaluateJavascript("reader.configure(${style.fontSize},'$family','${css(palette.background)}','${css(palette.foreground)}','${style.layout.name}')", null)
     }
-    private fun navigate(index: Int, position: Double, fragment: String? = null) {
+    override fun onKeyShortcut(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (event.isFindCommand()) finder?.let { it.open(); return true }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
+    private fun restoreCommand(fragment: String?) = when {
+        fragment != null -> "reader.restoreFragment(${org.json.JSONObject.quote(fragment)})"
+        place != null -> "reader.restoreSource(${place!!.offset},${place!!.y},$matchLength)"
+        else -> "reader.restore($fraction)"
+    }
+
+    private fun navigate(index: Int, position: Double, fragment: String? = null,
+                         target: ReadingPlace? = null, length: Int = 0, exact: Double? = null) {
         val chapters = prepared?.chapters ?: return
         val view = web ?: return
-        if (index !in chapters.indices || loading) return
-        val sameChapter = index == chapter
+        if (index !in chapters.indices || invalidated) return
+        val sameChapter = index == chapter && !loading
         chapter = index
-        sourceAnchor = null
+        place = target
+        matchLength = length
+        navigationPending = true
+        exactSeek = exact
         fraction = position.coerceIn(0.0, 1.0)
         if (sameChapter) {
-            val command = fragment?.let { "reader.restoreFragment(${org.json.JSONObject.quote(it)})" }
-                ?: "reader.restore($fraction)"
-            view.evaluateJavascript(command, null)
+            view.evaluateJavascript(restoreCommand(fragment), null)
         } else {
             loading = true
             pendingFragment = fragment
@@ -346,13 +394,23 @@ class PublicationReaderActivity:FragmentActivity(){
     }
 
     inner class Bridge {
-        @JavascriptInterface fun location(value: Double, page: Int, pages: Int, anchor: Int) {
+        @JavascriptInterface fun location(value: Double, page: Int, pages: Int, anchor: Int, y: Double, moved: Boolean) {
             runOnUiThread {
-                if (loading || web == null || !value.isFinite()) return@runOnUiThread
-                sourceAnchor = anchor.coerceAtLeast(0)
+                if (invalidated || loading || web == null || !value.isFinite() || !y.isFinite()) return@runOnUiThread
+                val current = ReadingPlace(chapter, anchor.coerceAtLeast(0), y.coerceIn(0.0, 1.0))
+                val changedPlace = place != current
+                place = current
                 fraction = value.coerceIn(0.0, 1.0)
                 val total = prepared?.chapters?.size ?: return@runOnUiThread
-                session?.checkpoint((chapter + fraction) / total, "reflow:$chapter:$fraction:$sourceAnchor")
+                if (moved || navigationPending) {
+                    savedProgress = exactSeek ?: spineProgress(chapter, fraction, total)
+                    navigationPending = false
+                    exactSeek = null
+                    session?.checkpoint(savedProgress, current.encode(edition, savedProgress))
+                } else if (changedPlace) {
+                    // Same portable position. Room keeps the original modifiedAt.
+                    session?.checkpoint(savedProgress, current.encode(edition, savedProgress))
+                }
                 val label = if (currentAppearance.columns(resources.configuration.screenWidthDp) == 2 && page < pages)
                     "Pages $page–${page + 1}" else "Page $page"
                 onStatus("$label of $pages")
@@ -366,9 +424,9 @@ class PublicationReaderActivity:FragmentActivity(){
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        (currentComicPage ?: restoredComicPage)?.let { outState.putInt("reader.comic", it) }
-        if (prepared?.chapters?.isNotEmpty() == true) {
-            outState.putString("reader.reflow", "reflow:$chapter:$fraction" + (sourceAnchor?.let { ":$it" } ?: ""))
+        if (!invalidated) {
+            (currentComicPage ?: restoredComicPage)?.let { outState.putInt("reader.comic", it) }
+            place?.let { outState.putString("reader.reflow", it.encode(edition, savedProgress)) }
         }
         super.onSaveInstanceState(outState)
     }

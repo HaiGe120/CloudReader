@@ -1,7 +1,13 @@
 package io.github.haige120.cloudreader.desktop
 
 import io.github.haige120.cloudreader.core.application.*
-import io.github.haige120.cloudreader.core.reader.PreparedPublication
+import io.github.haige120.cloudreader.core.reader.*
+import io.github.haige120.cloudreader.ui.FindInBookState
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.rendering.PDFRenderer
@@ -24,7 +30,7 @@ internal class ComicDesktopHost(book: BookRecord, publication: PreparedPublicati
     position: (Double,String) -> Unit, actions: ReaderActions = ReaderActions()) :
     FixedDesktopHost(book, status, position, actions, ComicPages(publication))
 
-internal data class PdfGlyph(val text: String, val bounds: Rectangle)
+internal data class PdfGlyph(val text: String, val bounds: Rectangle, val offset: Int = 0)
 internal data class PageRaster(val image: BufferedImage, val glyphs: List<PdfGlyph> = emptyList())
 
 /** All document access, including close, stays on the reader's serial worker. */
@@ -32,6 +38,7 @@ internal interface FixedPages : AutoCloseable {
     fun open(): Int
     fun render(index: Int, width: Int, height: Int): PageRaster
     fun context(visible: IntRange): String = ""
+    fun text(index: Int): String = ""
     override fun close() {}
 }
 
@@ -56,15 +63,23 @@ private class PdfPages(private val book: BookRecord) : FixedPages {
         object : PDFTextStripper() {
             init { startPage = index + 1; endPage = index + 1; sortByPosition = true }
             override fun writeString(text: String, positions: MutableList<TextPosition>) {
+                var offset = (output as java.io.StringWriter).buffer.length
                 for (p in positions) {
                     glyphs += PdfGlyph(p.unicode, Rectangle((p.x * scale).roundToInt(), ((p.y - p.height) * scale).roundToInt(),
-                        (p.width * scale).roundToInt().coerceAtLeast(1), (p.height * scale).roundToInt().coerceAtLeast(1)))
+                        (p.width * scale).roundToInt().coerceAtLeast(1), (p.height * scale).roundToInt().coerceAtLeast(1)), offset)
+                    offset += p.unicode.length
                 }
                 super.writeString(text, positions)
             }
         }.getText(doc)
         return PageRaster(image, glyphs)
     }
+    override fun text(index: Int) = PDFTextStripper().apply {
+        startPage = index + 1
+        endPage = index + 1
+        sortByPosition = true
+    }.getText(checkNotNull(document))
+
     override fun context(visible: IntRange): String {
         val doc = document ?: return ""
         fun extract(first: Int, last: Int) = PDFTextStripper().apply {
@@ -111,7 +126,14 @@ internal open class FixedDesktopHost(
     private val pages: FixedPages,
 ) : DesktopReaderHost {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "CloudReader ${book.format}").apply { isDaemon = true } }
+    private val documentQueue = worker.asCoroutineDispatcher()
     private var appearance = ReadingAppearance()
+    private var committed = book.progress
+    private var saveNext = false
+    private var exactReturn: Double? = null
+    private var match: BookMatch? = null
+    final override var find: FindInBookState? by mutableStateOf(null)
+        private set
     private var zoom = 1.0
     private var count = 0
     private var page = 0
@@ -143,7 +165,7 @@ internal open class FixedDesktopHost(
             if (scrolling && count > 0 && !layingOut && !closed) {
                 val middle = scroll.viewport.viewPosition.y + scroll.viewport.height / 2
                 val nearest = (middle / rowHeight).coerceIn(0, count - 1)
-                if (nearest != page) { page = nearest; updatePages() }
+                if (nearest != page) { page = nearest; saveNext = true; updatePages() }
             }
         }
         scroll.addComponentListener(object : ComponentAdapter() {
@@ -163,6 +185,18 @@ internal open class FixedDesktopHost(
             SwingUtilities.invokeLater {
                 if (!closed) result.onSuccess {
                     count = it
+                    if (pdf) {
+                        val index = BookSearchIndex(count, { i -> "Page " + (i + 1) }) { i ->
+                            withContext(documentQueue) { pages.text(i) }
+                        }
+                        find = FindInBookState(index, { ReadingPoint(committed, ReadingPlace(page, 0)) },
+                            visit = { hit -> match = hit; jump(hit.place.section) },
+                            restore = { origin ->
+                                exactReturn = origin.progress
+                                jump(origin.place?.section ?: fromProgress(origin.progress))
+                            },
+                            clear = { match = null; canvas.repaint() })
+                    }
                     error = null
                     val saved = book.localLocation?.takeIf { it.startsWith(locatorPrefix) }?.removePrefix(locatorPrefix)
                         ?.toIntOrNull()?.takeIf { it in 0 until count }
@@ -248,18 +282,33 @@ internal open class FixedDesktopHost(
         canvas.accessibleContext.accessibleName = caption
         status(caption)
         val progress = if (pdf) (visible.last + 1.0) / count else page.toDouble() / maxOf(1, count - 1)
-        position(progress, "$locatorPrefix$page")
+        val location = "$locatorPrefix$page"
+        position(progress, location)
+        if (saveNext) {
+            saveNext = false
+            committed = exactReturn ?: progress
+            exactReturn = null
+            actions.checkpoint(committed, location)
+        }
     }
     private fun jump(index: Int) {
         if (closed || count == 0) return
-        page = index.coerceIn(0, count - 1) / columns * columns
+        val target = index.coerceIn(0, count - 1) / columns * columns
+        if (page != target || exactReturn != null) {
+            reported = null
+            saveNext = true
+        }
+        page = target
         canvas.clearSelection()
         resetViewport()
         updatePages()
     }
     override fun next() = jump(page + columns)
     override fun previous() = jump(page - columns)
-    override fun seek(progress: Double) = jump(fromProgress(progress))
+    override fun seek(progress: Double) {
+        find?.dismiss()
+        jump(fromProgress(progress))
+    }
     override fun zoomBy(factor: Double) {
         zoom = if (factor == 0.0) 1.0 else (zoom * factor).coerceIn(.5, 4.0)
         arrange()
@@ -392,6 +441,17 @@ internal open class FixedDesktopHost(
                     result.onSuccess {
                         val area = boundsFor(index, it.image)
                         g.drawImage(it.image, area.x, area.y, area.width, area.height, null)
+                        val hit = match
+                        if (hit != null && index == hit.place.section) {
+                            g.color = Color(255, 190, 30, 125)
+                            for (glyph in it.glyphs) {
+                                if (glyph.offset < hit.place.offset + hit.length &&
+                                    glyph.offset + glyph.text.length > hit.place.offset) {
+                                    val r = glyph.bounds
+                                    g.fillRect(area.x + r.x, area.y + r.y, r.width, r.height)
+                                }
+                            }
+                        }
                     }.onFailure {
                         g.drawString(it.message ?: "Couldn’t display this page.", 20, 30 + if (scrolling) rowHeight * index else 0)
                     }

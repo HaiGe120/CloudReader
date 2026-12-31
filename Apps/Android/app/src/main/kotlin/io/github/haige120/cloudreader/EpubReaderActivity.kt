@@ -4,19 +4,17 @@ import android.content.res.Configuration
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import io.github.haige120.cloudreader.core.reader.BookEdition
 import io.github.haige120.cloudreader.core.reader.EpubFormatting
 import io.github.haige120.cloudreader.data.toDomain
 import io.github.haige120.cloudreader.domain.BookRecord
-import io.github.haige120.cloudreader.ui.readingPercentage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Layout
-import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
-import org.readium.r2.shared.publication.services.locateProgression
 import org.readium.r2.shared.util.Try
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.http.DefaultHttpClient
@@ -34,12 +32,12 @@ class EpubReaderActivity : AppCompatActivity() {
     private var openedPublication: Publication? = null
     private var readerHost: EpubReaderHost? = null
     private var readerSession: ReaderSession? = null
-    private var restoredLocator: String? = null
+    private var touchingPage = false
+    private var invalidated = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Reopen the publication before creating a fresh navigator. A restored fragment
         // cannot safely retain an in-memory publication after process death.
-        restoredLocator = savedInstanceState?.getString("reader.locator")
         super.onCreate(null)
         val bookId = intent.getStringExtra(EXTRA_BOOK_ID)
         val containerId = R.id.epub_viewer_container
@@ -49,6 +47,10 @@ class EpubReaderActivity : AppCompatActivity() {
         setContentView(chrome.root)
 
         if (bookId == null) { chrome.showError("Book not found."); return }
+        followRemoteMoves(bookId) {
+            invalidated = true
+            readerHost?.positions?.close()
+        }
         chrome.beginOpening()
         // Offer Back on slow opens without flashing a toolbar over the initial page.
         val reveal = lifecycleScope.launch {
@@ -59,10 +61,9 @@ class EpubReaderActivity : AppCompatActivity() {
             runCatching {
                 val result = app.database.libraryDao().book(bookId)?.toDomain() ?: error("Book not found.")
                 book = result
-                readerSession = app.sessions.create(result.id)
+                readerSession = app.sessions.create(result)
                 chrome.setTitle(result.title)
                 chrome.bindFavorite(app, result)
-                chrome.setProgress(readingPercentage(result.progress))
                 app.library.opened(result)
                 val settings = EpubReaderAppearance.SETTING_KEYS.mapNotNull { key ->
                     app.preferences.get(key)?.let { key to it }
@@ -99,19 +100,18 @@ class EpubReaderActivity : AppCompatActivity() {
         val asset = assetResult.getOrNull() ?: error("Could not open this EPUB: ${assetResult.failureOrNull()}")
         val publicationResult = opener.open(asset, allowUserInteraction = false)
         val publication = publicationResult.getOrNull() ?: error("Could not read this EPUB: ${publicationResult.failureOrNull()}")
-        val local = restoredLocator?.let { raw -> runCatching { Locator.fromJSON(org.json.JSONObject(raw)) }.getOrNull() }
-            ?: book.localLocation?.takeIf { it.startsWith("readium:") }
-            ?.removePrefix("readium:")
-            ?.let { raw -> runCatching { Locator.fromJSON(org.json.JSONObject(raw)) }.getOrNull() }
-        val savedLocator = local?.takeIf { publication.linkWithHref(it.href) != null }
-            ?: book.progress.takeIf { it.isFinite() && it > 0.0 }?.let { publication.locateProgression(it.coerceAtMost(1.0)) }
+        val edition = BookEdition.read(file).token
+        val map = runCatching { app.library.files.epub(file) }.getOrNull()
         withContext(Dispatchers.Main) {
             openedPublication = publication
+            val positions = EpubReadingPosition(lifecycleScope, publication, file, edition, map, book.progress, book.localLocation) { value, location ->
+                if (!invalidated) readerSession?.checkpoint(value, location)
+            }
             readerHost = EpubReaderHost(
                 this@EpubReaderActivity, chrome, containerId,
                 onSettingChanged = { key, value -> app.preferences.set(key, value) },
                 appAppearance = appTheme,
-                onLocatorChanged = { locator -> checkpoint(locator) },
+                onLocatorChanged = {},
                 onSelectedText = { selected ->
                     lifecycleScope.launch {
                         val navigator = readerHost?.navigator
@@ -127,15 +127,31 @@ class EpubReaderActivity : AppCompatActivity() {
                         finish()
                     }
                 },
-            ).also { it.attach(publication, savedLocator, appearance) }
+            ).also { it.attach(publication, positions.initialLocator, appearance, positions) }
         }
     }
 
-    private fun checkpoint(locator: Locator) {
-        val fraction = locator.locations.totalProgression ?: locator.locations.progression ?: book?.progress ?: 0.0
-        if (!fraction.isFinite()) return
-        chrome.setProgress(readingPercentage(fraction))
-        readerSession?.checkpoint(fraction, "readium:" + locator.toJSON())
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (::chrome.isInitialized && chrome.handleFind(event)) return true
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode in listOf(
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                android.view.KeyEvent.KEYCODE_PAGE_DOWN, android.view.KeyEvent.KEYCODE_PAGE_UP,
+                android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN
+            )) readerHost?.positions?.userMovement()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (::chrome.isInitialized) {
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                touchingPage = chrome.containsContentPoint(event.rawX, event.rawY)
+            }
+            if (touchingPage && (event.actionMasked == android.view.MotionEvent.ACTION_MOVE ||
+                    event.actionMasked == android.view.MotionEvent.ACTION_UP)) {
+                readerHost?.positions?.userMovement()
+            }
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -144,14 +160,8 @@ class EpubReaderActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        readerHost?.navigator?.currentLocator?.value?.let(::checkpoint)
         readerSession?.let { session -> app.applicationScope.launch { session.flush() } }
         super.onStop()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        readerHost?.navigator?.currentLocator?.value?.let { outState.putString("reader.locator", it.toJSON().toString()) }
-        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {

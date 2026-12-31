@@ -14,6 +14,16 @@ import androidx.core.view.doOnNextLayout
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.commit
 import androidx.lifecycle.lifecycleScope
+import androidx.pdf.Highlight
+import androidx.pdf.PdfRect
+import io.github.haige120.cloudreader.core.reader.BookMatch
+import io.github.haige120.cloudreader.core.reader.BookSearchIndex
+import io.github.haige120.cloudreader.core.reader.ReadingPlace
+import io.github.haige120.cloudreader.core.reader.ReadingPoint
+import io.github.haige120.cloudreader.ui.FindInBookState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import androidx.pdf.PdfDocument
 import androidx.pdf.PdfPoint
 import androidx.pdf.ExperimentalPdfApi
@@ -43,9 +53,16 @@ class PdfReaderActivity : FragmentActivity() {
     private var documentView: PdfView? = null
     private var wordLookup: PdfWordLookup? = null
     private var touchOnOverlay = false
+    private var readerSession: ReaderSession? = null
+    private var committed = 0.0
+    private var fingerScrolling = false
+    private var invalidated = false
+    private var searchJob: Job? = null
+    internal var finder: FindInBookState? = null
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        super.onCreate(savedInstanceState?.takeUnless { it.getBoolean("pdf.invalidated") })
         chrome = NativeReaderChrome(this, R.id.pdf_viewer_container)
         chrome.setTitle("PDF")
         chrome.setControlsVisible(savedInstanceState?.getBoolean(STATE_CONTROLS_VISIBLE, false) ?: false)
@@ -62,6 +79,10 @@ class PdfReaderActivity : FragmentActivity() {
         setContentView(chrome.root)
 
         val id = intent.getStringExtra(EXTRA_BOOK_ID) ?: run { finish(); return }
+        followRemoteMoves(id) {
+            invalidated = true
+            searchJob?.cancel()
+        }
         lifecycleScope.launch {
             val resolved = (application as CloudReaderApp).database.libraryDao().book(id)?.toDomain()
             if (resolved == null) { finish(); return@launch }
@@ -83,6 +104,8 @@ class PdfReaderActivity : FragmentActivity() {
             }
             chrome.bindFavorite(application as CloudReaderApp, resolved)
             book = resolved
+            committed = book.progress
+            readerSession = (application as CloudReaderApp).sessions.create(book)
             onSelection(null)
             chrome.setTitle(book.title)
             if (totalPages == 0) chrome.setProgress(readingPercentage(book.progress))
@@ -105,6 +128,7 @@ class PdfReaderActivity : FragmentActivity() {
 
     override fun onStop() {
         wordLookup?.clear()
+        readerSession?.let { session -> (application as CloudReaderApp).applicationScope.launch { session.flush() } }
         super.onStop()
     }
 
@@ -122,6 +146,7 @@ class PdfReaderActivity : FragmentActivity() {
 
     @OptIn(ExperimentalPdfApi::class)
     private fun applyAppearance() {
+        fingerScrolling = false
         val palette = appearance.palette(systemDark())
         chrome.setReadingColors(palette.background, palette.foreground, palette.muted)
         documentView?.let { viewer ->
@@ -136,16 +161,94 @@ class PdfReaderActivity : FragmentActivity() {
     @OptIn(ExperimentalPdfApi::class)
     private fun turnPage(direction: Int) {
         val viewer = documentView ?: return
-        if (totalPages > 0) viewer.scrollToPage(pdfPageRange(visiblePage + direction * viewer.pagesPerRow, totalPages, viewer.pagesPerRow).first)
+        if (totalPages > 0) showPage(viewer, visiblePage + direction * viewer.pagesPerRow)
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (::chrome.isInitialized && chrome.handleFind(event)) return true
+        return super.onKeyShortcut(keyCode, event)
+    }
+
+    private fun checkpoint(page: Int, progress: Double) {
+        if (invalidated) return
+        committed = progress
+        readerSession?.checkpoint(progress, "pdf:$page")
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
+    private fun showPage(view: PdfView, page: Int, exact: Double? = null) {
+        if (invalidated || view !== documentView) return
+        val count = view.pdfDocument?.pageCount?.takeIf { it > 0 } ?: return
+        val range = pdfPageRange(page, count, view.pagesPerRow)
+        fingerScrolling = false
+        searchJob?.cancel()
+        view.scrollToPage(range.first)
+        checkpoint(range.first, exact ?: range.progress)
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
+    internal fun bindSearch(document: PdfDocument) {
+        val view = documentView ?: return
+        val index = BookSearchIndex(document.pageCount, { "Page ${it + 1}" }) { page ->
+            document.getPageContent(page)?.textContents.orEmpty().joinToString("\n") { it.text }
+        }
+        var origin: PdfPoint? = null
+        val state = FindInBookState(index, capture = {
+            origin = view.viewToPdfPoint(view.width / 2f, view.height / 2f)
+            ReadingPoint(committed, ReadingPlace(visiblePage, 0))
+        }, visit = { hit ->
+            val page = hit.place.section
+            showPage(view, page)
+            view.setHighlights(emptyList())
+            searchJob = lifecycleScope.launch {
+                val boxes = withContext(Dispatchers.IO) { matchBounds(document, hit) }
+                if (view !== documentView || boxes.isEmpty() || invalidated) return@launch
+                view.setHighlights(boxes.map { Highlight(PdfRect(page, it), 0x80ffbf26.toInt()) })
+                val first = boxes.first()
+                view.scrollToPosition(PdfPoint(page, first.centerX(), first.centerY()))
+            }
+        }, restore = { point ->
+            showPage(view, point.place?.section ?: 0, point.progress)
+            origin?.let { view.scrollToPosition(it) }
+        }, clear = {
+            searchJob?.cancel()
+            if (view === documentView) view.setHighlights(emptyList())
+        })
+        finder = state
+        chrome.setFind(state)
+    }
+
+    @OptIn(ExperimentalPdfApi::class)
+    private suspend fun matchBounds(document: PdfDocument, hit: BookMatch): List<RectF> {
+        val page = hit.place.section
+        try {
+            // A provider may insert line breaks into the extracted text. Prefer a whole-phrase
+            // highlight, then locate the first word if its literal search cannot span lines.
+            for (phrase in listOf(hit.match, hit.match.substringBefore(' ')).distinct()) {
+                val matches = document.searchDocument(phrase, page..page)[page].orEmpty()
+                val best = matches.minByOrNull { kotlin.math.abs(it.textStartIndex - hit.place.offset) }
+                if (best != null) return best.bounds
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Some text layers provide page content without glyph bounds. The page is still readable.
+        }
+        return emptyList()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (::contentTaps.isInitialized) {
             // Let the translation card receive its own taps without toggling controls underneath.
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                fingerScrolling = false
                 touchOnOverlay = WordTranslation.containsCard(this, event.rawX, event.rawY)
             }
             if (touchOnOverlay) return super.dispatchTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_MOVE && chrome.containsContentPoint(event.rawX, event.rawY)) {
+                fingerScrolling = true
+                searchJob?.cancel()
+            }
             wordLookup?.observe(event, event.actionMasked == MotionEvent.ACTION_DOWN && chrome.containsContentPoint(event.rawX, event.rawY))
             contentTaps.observe(event)
         }
@@ -153,6 +256,7 @@ class PdfReaderActivity : FragmentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("pdf.invalidated", invalidated)
         if (::chrome.isInitialized) outState.putBoolean(STATE_CONTROLS_VISIBLE, chrome.controlsVisible)
         super.onSaveInstanceState(outState)
     }
@@ -170,6 +274,8 @@ class PdfReaderActivity : FragmentActivity() {
     internal fun onPdfViewDestroyed() {
         wordLookup?.clear()
         wordLookup = null
+        searchJob?.cancel()
+        finder = null
         documentView = null
         totalPages = 0
         onSelection(null)
@@ -236,12 +342,14 @@ class PdfReaderActivity : FragmentActivity() {
             val viewer = documentView ?: return@runOnUiThread
             wordLookup?.viewportChanged()
             if (selectedText.isNotEmpty()) updateTranslation(viewer.currentSelection as? TextSelection)
+            if (fingerScrolling && visiblePage != range.first) checkpoint(range.first, range.progress)
             visiblePage = range.first
             totalPages = range.count
             val description = if (range.first == range.last) "Page ${range.first + 1}" else "Pages ${range.first + 1} to ${range.last + 1}"
             chrome.setProgress(range.label, "$description of ${range.count}")
             chrome.setNavigation(range.progress, range.first > 0, range.last + 1 < range.count, ::turnPage) {
-                viewer.scrollToPage(seekPdfPage(it, range.count, viewer.pagesPerRow))
+                finder?.dismiss()
+                showPage(viewer, seekPdfPage(it, range.count, viewer.pagesPerRow))
             }
         }
     }
@@ -296,7 +404,6 @@ class CloudPdfFragment : PdfViewerFragment() {
     private var pageCount = 0
     private var latestRange: PdfPageRange? = null
     private var restoredPage: Int? = null
-    private var readerSession: ReaderSession? = null
     private var activePdfView: PdfView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -322,27 +429,10 @@ class CloudPdfFragment : PdfViewerFragment() {
         return inflater.cloneInContext(themedContext)
     }
 
-    override fun onStop() {
-        super.onStop()
-        checkpointLatestProgress()
-        val session = readerSession ?: return
-        (activity?.application as? CloudReaderApp)?.applicationScope?.launch { session.flush() }
-    }
-
     override fun onDestroyView() {
         activePdfView = null
         (activity as? PdfReaderActivity)?.onPdfViewDestroyed()
         super.onDestroyView()
-    }
-
-    private fun checkpointLatestProgress() {
-        val session = readerSession ?: return
-        val range = latestRange ?: return
-        session.checkpoint(range.progress, "pdf:${range.first}")
-    }
-
-    private fun createReaderSession(app: CloudReaderApp) {
-        readerSession = app.sessions.create(bookID)
     }
 
     @OptIn(ExperimentalPdfApi::class)
@@ -350,8 +440,6 @@ class CloudPdfFragment : PdfViewerFragment() {
         super.onPdfViewCreated(pdfView)
         activePdfView = pdfView
         (activity as? PdfReaderActivity)?.onPdfViewCreated(pdfView)
-        val app = activity?.application as? CloudReaderApp ?: return
-        if (bookID.isNotBlank() && readerSession == null) createReaderSession(app)
         // The contextual menu stays reachable even if the reader toolbar is hidden.
         pdfView.addSelectionMenuItemPreparer(object : PdfView.SelectionMenuItemPreparer {
             override fun onPrepareSelectionMenuItems(components: MutableList<ContextMenuComponent>) {
@@ -388,7 +476,6 @@ class CloudPdfFragment : PdfViewerFragment() {
                     val range = pdfPageRange(page, count, pdfView.pagesPerRow)
                     (activity as? PdfReaderActivity)?.onPage(range)
                     latestRange = range
-                    checkpointLatestProgress()
                 }
             }
         })
@@ -408,6 +495,7 @@ class CloudPdfFragment : PdfViewerFragment() {
             viewer.doOnNextLayout {
                 if (activePdfView === viewer && viewer.width > 0 && viewer.height > 0 && viewer.pdfDocument === document) {
                     viewer.scrollToPage(pdfPageRange(initialPage, pageCount, viewer.pagesPerRow).first)
+                    (activity as? PdfReaderActivity)?.bindSearch(document)
                 }
             }
         }

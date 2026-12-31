@@ -3,8 +3,8 @@ package io.github.haige120.cloudreader.desktop
 import io.github.haige120.cloudreader.core.application.ReadingAppearance
 import io.github.haige120.cloudreader.core.application.ReaderLayout
 import io.github.haige120.cloudreader.core.application.resumeReflowPosition
-import io.github.haige120.cloudreader.core.reader.PreparedPublication
-import io.github.haige120.cloudreader.core.reader.ReflowScript
+import io.github.haige120.cloudreader.core.reader.*
+import io.github.haige120.cloudreader.ui.FindInBookState
 import javafx.application.Platform
 import javafx.animation.PauseTransition
 import javafx.scene.input.MouseEvent
@@ -67,17 +67,43 @@ internal class ReflowDesktopHost(
     override val component: JComponent get() = panel
     private var web: WebView? = null
     private val portable = resumeReflowPosition(book.progress, publication.chapters.size)
+    private val edition = BookEdition.read(book.sourcePath.toFile()).token
+    private val savedPlace = ReadingPlace.decode(book.localLocation, edition, book.progress)
+        ?.takeIf { it.section in publication.chapters.indices }
     private val local = book.localLocation?.split(':')?.takeIf { it.first() == "reflow" }
-    @Volatile var chapterIndex = local?.getOrNull(1)?.toIntOrNull()?.takeIf { it in publication.chapters.indices } ?: portable.first
+    @Volatile var chapterIndex = savedPlace?.section ?: local?.getOrNull(1)?.toIntOrNull()?.takeIf { it in publication.chapters.indices } ?: portable.first
         private set
     private var fraction = local?.getOrNull(2)?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 } ?: portable.second
-    private var sourceAnchor = if (book.format == BookFormat.TXT)
-        book.localLocation?.removePrefix("txt:")?.toIntOrNull() ?: book.textOffset.takeIf { it > 0 }
+    private var sourceAnchor = savedPlace?.offset ?: if (book.format == BookFormat.TXT)
+        book.localLocation?.removePrefix("txt:")?.toIntOrNull()
+            ?: book.textOffset.takeIf { it > 0 && book.localLocation == null }
         else local?.getOrNull(3)?.toIntOrNull()
     // WebKit may first lay out the chapter at the JFXPanel's provisional size. An
     // anchor captured in that viewport can move a newly requested fraction on resize.
     private var initialFraction = fraction.takeIf { sourceAnchor == null && local == null && it > 0.0 }
     private var pendingFragment: String? = null
+    private var relativeHeight = savedPlace?.y ?: 0.0
+    private var markLength = 0
+    private var navigationPending = false
+    private var recordedLocation = book.localLocation
+    private var exactSeek: Double? = null
+    @Volatile private var point = ReadingPoint(book.progress, savedPlace)
+
+    override val find = FindInBookState(BookSearchIndex.prepared(publication), { point },
+        visit = { hit -> jumpTo(hit.place, hit.length, null) },
+        restore = { origin -> jumpTo(origin.place, 0, origin.progress) },
+        clear = {
+            Platform.runLater {
+                markLength = 0
+                if (loaded && !closed.get()) web?.engine?.executeScript("reader.clearMatch()")
+            }
+        },
+    )
+
+    private fun jumpTo(place: ReadingPlace?, length: Int, progress: Double?) = Platform.runLater {
+        val (index, fraction) = resumeReflowPosition(progress ?: 0.0, publication.chapters.size)
+        navigate(place?.section ?: index, fraction, place = place, length = length, exact = progress)
+    }
     @Volatile private var currentAppearance = initialAppearance
     private var loaded = false
     private val closed = AtomicBoolean(false)
@@ -97,6 +123,12 @@ internal class ReflowDesktopHost(
             view.engine.setCreatePopupHandler { null }
             view.engine.setConfirmHandler { false }
             view.isContextMenuEnabled = false
+            view.addEventFilter(KeyEvent.KEY_PRESSED) { event ->
+                if (event.code == KeyCode.F && (event.isControlDown || event.isMetaDown)) {
+                    event.consume()
+                    swing { find.open() }
+                }
+            }
             // A double-click selects a word even when automatic translation is disabled.
             pendingTap = PauseTransition(Duration.millis(300.0)).apply {
                 setOnFinished { if (highlighted().isEmpty()) swing(toggle) }
@@ -201,16 +233,21 @@ internal class ReflowDesktopHost(
         val anchor = sourceAnchor?.takeIf { it > 0 || fraction == 0.0 }
         web?.engine?.executeScript(when {
             fragment != null -> "reader.restoreFragment(${JsonPrimitive(fragment)})"
-            anchor != null -> "reader.restoreSource($anchor)"
+            anchor != null -> "reader.restoreSource($anchor,$relativeHeight,$markLength)"
             else -> "reader.restore($fraction)"
         })
     }
-    private fun navigate(index: Int, target: Double, fragment: String? = null) {
+    private fun navigate(index: Int, target: Double, fragment: String? = null,
+                         place: ReadingPlace? = null, length: Int = 0, exact: Double? = null) {
         if (closed.get() || index !in publication.chapters.indices) return
         clearHighlight()
         initialFraction = null
         val sameChapter = index == chapterIndex
-        sourceAnchor = null
+        navigationPending = true
+        exactSeek = exact
+        sourceAnchor = place?.offset
+        relativeHeight = place?.y ?: 0.0
+        markLength = length
         fraction = target
         pendingFragment = fragment?.takeIf { it.isNotEmpty() }
         chapterIndex = index
@@ -219,7 +256,8 @@ internal class ReflowDesktopHost(
     fun openChapter(index: Int) = Platform.runLater { navigate(index, 0.0) }
     override fun seek(progress: Double) {
         val (index, target) = resumeReflowPosition(progress, publication.chapters.size)
-        Platform.runLater { navigate(index, target) }
+        find.dismiss()
+        Platform.runLater { navigate(index, target, exact = progress) }
     }
     private fun configure() {
         clearHighlight()
@@ -264,7 +302,7 @@ internal class ReflowDesktopHost(
         }
     }
     private fun adjacentText(file: File, previous: Boolean): String? = runCatching {
-        val text = Jsoup.parse(file, "UTF-8").body().text().ifBlank { return null }
+        val text = Jsoup.parse(file, "UTF-8").body().wholeText().trim().ifBlank { return null }
         if (previous) "Previous chapter ending\n${text.takeLast(3000)}"
         else "Next chapter opening\n${text.take(3000)}"
     }.getOrNull()
@@ -274,7 +312,7 @@ internal class ReflowDesktopHost(
     }
     private var lastPage = false
     inner class Bridge {
-        fun location(value: Double, page: Int, pages: Int, anchor: Int) {
+        fun location(value: Double, page: Int, pages: Int, anchor: Int, y: Double, moved: Boolean) {
             if (!loaded || !value.isFinite()) return
             val target = initialFraction
             initialFraction = null
@@ -293,17 +331,29 @@ internal class ReflowDesktopHost(
             // The first reported location comes after CSS layout and passage restoration.
             web?.opacity = 1.0
             sourceAnchor = anchor
+            relativeHeight = y.coerceIn(0.0, 1.0)
             fraction = value.coerceIn(0.0, 1.0)
             val part = chapterIndex
-            val progress = (part + fraction) / publication.chapters.size
+            val observed = spineProgress(part, fraction, publication.chapters.size)
+            val changed = moved || navigationPending
+            val progress = exactSeek ?: if (changed) observed else point.progress
+            navigationPending = false
+            exactSeek = null
+            val place = ReadingPlace(part, anchor, relativeHeight)
+            point = ReadingPoint(progress, place)
             val spread = currentAppearance.columns(web?.width?.toInt() ?: 0) == 2 && page < pages
             lastPage = page + (if (spread) 1 else 0) >= pages
             val caption = if (spread) "Pages $page–${page + 1} of $pages" else "Page $page of $pages"
-            val locator = if (book.format == BookFormat.TXT) "txt:$anchor" else "reflow:$part:$fraction:$anchor"
+            val locator = place.encode(edition, progress)
+            val anchorChanged = locator != recordedLocation
+            recordedLocation = locator
             swing {
                 if (part == chapterIndex) {
                     status("${publication.chapters[part].title} · $caption")
-                    position(progress, locator)
+                    // Viewport reports drive the chrome. Only deliberate navigation writes a checkpoint.
+                    position(if (changed) progress else observed, locator)
+                    if (changed) actions.checkpoint(progress, locator)
+                    else if (anchorChanged) actions.anchor(progress, locator)
                 }
             }
         }

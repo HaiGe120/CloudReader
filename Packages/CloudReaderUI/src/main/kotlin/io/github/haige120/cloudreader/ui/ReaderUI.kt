@@ -37,7 +37,7 @@ private fun fraction(value: Double) = value.takeIf { it.isFinite() }?.coerceIn(0
 /** Match the library and iOS. A partially read last page must not display 100%. */
 fun readingPercentage(progress: Double) = "${(fraction(progress) * 100).toInt()}%"
 
-private enum class Symbol { BACK, NEXT, HIDE, ASK, BOOKMARK, SAVED }
+private enum class Symbol { BACK, NEXT, HIDE, ASK, FIND, BOOKMARK, SAVED }
 
 @Composable
 private fun ReaderButton(symbol: Symbol, label: String, click: () -> Unit, enabled: Boolean = true) {
@@ -52,6 +52,10 @@ private fun ReaderButton(symbol: Symbol, label: String, click: () -> Unit, enabl
                         val chevron = Path().apply { moveTo(15.5f, 4.5f); lineTo(8f, 12f); lineTo(15.5f, 19.5f) }
                         val angle = when (symbol) { Symbol.NEXT -> 180f; Symbol.HIDE -> -90f; else -> 0f }
                         withTransform({ rotate(angle, Offset(12f, 12f)) }) { drawPath(chevron, color, style = stroke) }
+                    }
+                    Symbol.FIND -> {
+                        drawCircle(color, 7f, Offset(10f, 10f), style = stroke)
+                        drawLine(color, Offset(15f, 15f), Offset(21f, 21f), 2f, StrokeCap.Round)
                     }
                     Symbol.ASK -> {
                         fun sparkle(cx: Float, cy: Float, r: Float) {
@@ -103,13 +107,14 @@ private fun ReadingPanel(max: Int, radius: Int, header: Boolean = false, content
 @Composable
 fun ReaderHeader(
     title: String, isFavorite: Boolean, onClose: () -> Unit, onAsk: () -> Unit, onFavorite: (() -> Unit)?,
-    onAppearance: () -> Unit, onHide: () -> Unit, onTranslate: (() -> Unit)? = null,
+    onAppearance: () -> Unit, onHide: () -> Unit, onTranslate: (() -> Unit)? = null, onFind: (() -> Unit)? = null,
 ) {
     ReadingPanel(680, 30, header = true) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             ReaderButton(Symbol.BACK, "Close book", onClose)
             Text(title, Modifier.weight(1f).semantics { heading() }, fontFamily = FontFamily.Serif,
                 fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            onFind?.let { ReaderButton(Symbol.FIND, "Find in Book", it) }
             ReaderButton(Symbol.ASK, "Ask AI about this book", onAsk)
             onTranslate?.let {
                 IconButton(onClick = it, modifier = Modifier.size(44.dp).semantics { contentDescription = "Translate selected word" }) {

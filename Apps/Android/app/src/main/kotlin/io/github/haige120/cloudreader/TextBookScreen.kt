@@ -5,6 +5,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.luminance
 import io.github.haige120.cloudreader.ui.CompactReadingProgress
+import io.github.haige120.cloudreader.ui.FindInBookDialog
+import io.github.haige120.cloudreader.ui.FindInBookState
+import io.github.haige120.cloudreader.ui.MatchBar
+import io.github.haige120.cloudreader.core.reader.BookEdition
+import io.github.haige120.cloudreader.core.reader.BookSearchIndex
+import io.github.haige120.cloudreader.core.reader.ReadingPlace
+import io.github.haige120.cloudreader.core.reader.ReadingPoint
 import io.github.haige120.cloudreader.ui.ReaderHeader
 import io.github.haige120.cloudreader.ui.ReaderNavigation
 import io.github.haige120.cloudreader.ui.cloudReaderColorScheme
@@ -103,6 +110,7 @@ private class ReaderViewState(var textSize: Float, var font: String, var restori
 fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, onAsk: (String, String?) -> Unit) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    var edition by remember(book.id) { mutableStateOf<String?>(null) }
     var contents by remember(book.id) { mutableStateOf<String?>(null) }
     var error by remember(book.id) { mutableStateOf<String?>(null) }
     var loadAttempt by remember(book.id) { mutableIntStateOf(0) }
@@ -115,7 +123,7 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
     val layoutSetting by app.preferences.observe("reader.layout", "scroll").collectAsState(initial = "scroll")
     val fontSize = fontSizeSetting.toFloatOrNull()?.coerceIn(14f, 38f) ?: 20f
     val readerSession = remember(book.id) {
-        app.sessions.create(book.id)
+        app.sessions.create(book)
     }
     fun flushProgress() { app.applicationScope.launch { readerSession.flush() } }
     var currentProgress by rememberSaveable(book.id) { mutableStateOf(book.progress) }
@@ -130,16 +138,17 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
         }
     }
 
+    val place = ReadingPlace.decode(location, edition, currentProgress)
     val facingOffset = contents?.let { text ->
-        validTextOffset(location, text.length) ?: textOffsetForProgress(currentProgress, text.length)
+        place?.offset?.takeIf { it <= text.length } ?: validTextOffset(location, text.length) ?: textOffsetForProgress(currentProgress, text.length)
     } ?: 0
 
     LaunchedEffect(book.id, loadAttempt) {
         error = null
         val file = app.library.fileFor(book)
         if (file == null) { error = "The local book file is missing."; return@LaunchedEffect }
-        runCatching { withContext(Dispatchers.IO) { decodeText(file.readBytes()) } }
-            .onSuccess { contents = it; app.library.opened(book) }
+        runCatching { withContext(Dispatchers.IO) { BookEdition.read(file).token to decodeText(file.readBytes()) } }
+            .onSuccess { (token, text) -> edition = token; contents = text; app.library.opened(book) }
             .onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 error = "This text file could not be opened: ${it.localizedMessage ?: "unknown error"}"
@@ -159,17 +168,20 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
         initialProgress = currentProgress,
         initialOffset = displayOffset,
         facingOffset = displayOffset,
+        sourceStart = titlePrefix.length,
+        initialY = place?.y ?: 0.0,
         isFavorite = favorite,
         onToggleFavorite = { app.applicationScope.launch { app.library.bookmark(book) } },
         onRetry = { loadAttempt++ },
         appearance = TextReaderAppearance(fontSize, fontSetting, themeSetting, customBackground, customForeground, layoutSetting),
         appTheme = remember(app) { app.preferences.observe("app.appearance", "system") }.collectAsState(initial = "system").value,
         onSettingChanged = { key, value -> scope.launch { app.preferences.set(key, value) } },
-        onProgress = { fraction, displayPosition ->
+        onPosition = { fraction, displayPosition, y ->
             val offset = (displayPosition - titlePrefix.length).coerceAtLeast(0)
             currentProgress = fraction
-            location = "txt:$offset:utf16"
-            readerSession.checkpoint(fraction, "txt:$offset:utf16")
+            val locator = ReadingPlace(0, offset, y).encode(edition ?: return@TextReaderContent, fraction)
+            location = locator
+            readerSession.checkpoint(fraction, locator)
         },
         onClose = { flushProgress(); onClose() },
         onAsk = { selected ->
@@ -203,13 +215,16 @@ internal fun TextReaderContent(
     initialProgress: Double = 0.0,
     initialOffset: Int = 0,
     facingOffset: Int = 0,
+    sourceStart: Int = 0,
+    initialY: Double = 0.0,
     appearance: TextReaderAppearance = TextReaderAppearance(),
     appTheme: String = "system",
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onSettingChanged: (String, String) -> Unit,
-    onProgress: (Double, Int) -> Unit,
+    onProgress: (Double, Int) -> Unit = { _, _ -> },
+    onPosition: (Double, Int, Double) -> Unit = { value, offset, _ -> onProgress(value, offset) },
     onClose: () -> Unit,
     onAsk: (String) -> Unit,
 ) {
@@ -230,7 +245,34 @@ internal fun TextReaderContent(
     val ink = Color(palette.foreground)
     val currentToggle by rememberUpdatedState { controlsVisible = !controlsVisible }
     val currentAsk by rememberUpdatedState(onAsk)
-    BackHandler { onClose() }
+    val currentPoint by rememberUpdatedState(ReadingPoint(progress, ReadingPlace(0,
+        (facingOffset - sourceStart).coerceAtLeast(0), initialY)))
+    val record by rememberUpdatedState(onPosition)
+    var match by remember(bookId) { mutableStateOf<IntRange?>(null) }
+    var jump by remember(bookId) { mutableIntStateOf(0) }
+    val finder = remember(bookId, contents, sourceStart) {
+        contents?.let {
+            val text = it.drop(sourceStart)
+            FindInBookState(BookSearchIndex.text(text), { currentPoint },
+                visit = { hit ->
+                    val start = sourceStart + hit.place.offset
+                    match = start until start + hit.length
+                    jump++
+                    record(hit.place.offset.toDouble() / text.length.coerceAtLeast(1), start, hit.place.y)
+                },
+                restore = { point ->
+                    val offset = point.place?.offset ?: 0
+                    jump++
+                    record(point.progress, if (offset == 0) 0 else sourceStart + offset, point.place?.y ?: 0.0)
+                }, clear = { match = null })
+        }
+    }
+    DisposableEffect(context, finder) {
+        val activity = context as? MainActivity
+        activity?.openBookSearch = finder?.let { it::open }
+        onDispose { activity?.openBookSearch = null }
+    }
+    BackHandler { if (finder?.active == true) finder.back() else onClose() }
     ReaderSystemBars(paper)
 
     MaterialTheme(colorScheme = cloudReaderColorScheme(paper.luminance() < .179f).copy(surface = paper, onSurface = ink)) {
@@ -241,7 +283,8 @@ internal fun TextReaderContent(
                         contents != null && appearance.layout in listOf("single", "facing") -> FacingTextPages(
                             text = contents, offset = facingOffset, fontSize = appearance.fontSize, font = appearance.font, palette = palette,
                             facing = appearance.layout == "facing", controlsVisible = controlsVisible,
-                            onPageChanged = onProgress,
+                            onPageChanged = { fraction, offset -> record(fraction, offset, 0.0) },
+                            match = match, jump = jump, onSeekStart = { finder?.dismiss() },
                             onAsk = { currentAsk(it) },
                             onContentTap = { currentToggle() },
                         )
@@ -249,7 +292,8 @@ internal fun TextReaderContent(
                             text = contents, initialOffset = initialOffset, fontSize = appearance.fontSize, font = appearance.font, palette = palette,
                             initialProgress = initialProgress,
                             controlsVisible = controlsVisible, progress = progress,
-                            onScroll = onProgress,
+                            onScroll = { fraction, offset, y -> record(fraction, offset, y) },
+                            initialY = initialY, match = match, jump = jump, onSeekStart = { finder?.dismiss() },
                             onAsk = { currentAsk(it) },
                             onContentTap = { currentToggle() },
                         )
@@ -260,9 +304,11 @@ internal fun TextReaderContent(
                         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Opening book…", color = ink.copy(alpha = 0.7f)) }
                     }
                 }
-                if (controlsVisible || error != null) {
+                if (finder != null) FindInBookDialog(finder)
+                if (finder?.active == true) MatchBar(finder)
+                else if (controlsVisible || error != null) {
                     ReaderHeader(title, isFavorite, onClose, { onAsk("") }, onToggleFavorite,
-                        { appearanceVisible = true }, { controlsVisible = false })
+                        { appearanceVisible = true }, { controlsVisible = false }, onFind = finder?.let { it::open })
                 } else if (contents != null) {
                     Box(Modifier.align(Alignment.BottomCenter)) {
                         CompactReadingProgress(progress) { controlsVisible = true }
@@ -357,72 +403,93 @@ private fun TextNavigation(
 private fun SingleScrollText(
     text: String, initialOffset: Int, fontSize: Float, font: String, palette: EpubReaderPalette,
     initialProgress: Double, controlsVisible: Boolean, progress: Double,
-    onScroll: (Double, Int) -> Unit, onAsk: (String) -> Unit, onContentTap: () -> Unit,
+    initialY: Double, match: IntRange?, jump: Int, onSeekStart: () -> Unit,
+    onScroll: (Double, Int, Double) -> Unit, onAsk: (String) -> Unit, onContentTap: () -> Unit,
 ) {
     val currentScroll by rememberUpdatedState(onScroll)
     val holder = remember { arrayOfNulls<ScrollView>(1) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         val margin = (maxWidth * .045f).coerceIn(22.dp, 42.dp)
-        AndroidView(
-            modifier = Modifier.padding(bottom = 24.dp).padding(horizontal = margin).widthIn(max = 780.dp).fillMaxSize().clipToBounds(),
-            factory = { ctx ->
-                val scroll = ScrollView(ctx).apply {
-                    isFillViewport = true
-                    isVerticalScrollBarEnabled = false
-                    overScrollMode = ScrollView.OVER_SCROLL_NEVER
-                    // AndroidView can draw native descendants outside its Compose allocation.
-                    // Clip the scrolling text at the actual viewport, including during flings.
-                    outlineProvider = android.view.ViewOutlineProvider.BOUNDS
-                    clipToOutline = true
-                }
-                holder[0] = scroll
-                val view = selectableText(ctx, onAsk, onContentTap).apply { setPadding(0, 0, 0, 0); includeFontPadding = false }
-                scroll.addView(view)
-                scroll.tag = ReaderViewState(fontSize, font)
-                scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                    val total = view.height - scroll.height
-                    if (total > 0 && !(scroll.tag as ReaderViewState).restoring) {
-                        val fraction = (scrollY.toDouble() / total).coerceIn(0.0, 1.0)
-                        val layout = view.layout
-                        val line = layout?.getLineForVertical((scrollY - view.totalPaddingTop).coerceAtLeast(0)) ?: 0
-                        currentScroll(fraction, layout?.getLineStart(line) ?: textOffsetForProgress(fraction, text.length))
+        key(constraints.maxWidth, constraints.maxHeight, jump) {
+            AndroidView(
+                modifier = Modifier.padding(bottom = 24.dp).padding(horizontal = margin).widthIn(max = 780.dp).fillMaxSize().clipToBounds(),
+                factory = { ctx ->
+                    val scroll = ScrollView(ctx).apply {
+                        isFillViewport = true
+                        isVerticalScrollBarEnabled = false
+                        overScrollMode = ScrollView.OVER_SCROLL_NEVER
+                        // AndroidView can draw native descendants outside its Compose allocation.
+                        // Clip the scrolling text at the actual viewport, including during flings.
+                        outlineProvider = android.view.ViewOutlineProvider.BOUNDS
+                        clipToOutline = true
                     }
-                }
-                scroll
-            },
-            update = { scroll ->
-                val textView = scroll.getChildAt(0) as TextView
-                val state = scroll.tag as ReaderViewState
-                val needsRestore = state.content !== text || state.textSize != fontSize || state.font != font
-                if (needsRestore) state.restoring = true
-                textView.textSize = fontSize
-                if (needsRestore) textView.text = paragraphText(text, textView.textSize)
-                textView.setLineSpacing(textView.textSize * .26f, 1f)
-                textView.typeface = typeface(font)
-                textView.setTextColor(palette.foreground)
-                textView.setBackgroundColor(palette.background)
-                scroll.setBackgroundColor(palette.background)
-                if (needsRestore) scroll.doOnLayout {
-                    val total = (textView.height - scroll.height).coerceAtLeast(0)
-                    val layout = textView.layout
-                    val targetY = when {
-                        initialProgress >= 1.0 -> total
-                        layout != null -> layout.getLineTop(layout.getLineForOffset(initialOffset.coerceIn(0, text.length)))
-                        else -> (initialProgress * total).toInt()
+                    holder[0] = scroll
+                    val view = selectableText(ctx, onAsk, onContentTap).apply { setPadding(0, 0, 0, 0); includeFontPadding = false }
+                    scroll.addView(view)
+                    scroll.tag = ReaderViewState(fontSize, font)
+                    scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                        val total = view.height - scroll.height
+                        if (total > 0 && !(scroll.tag as ReaderViewState).restoring) {
+                            val fraction = (scrollY.toDouble() / total).coerceIn(0.0, 1.0)
+                            val layout = view.layout
+                            val line = layout?.getLineForVertical((scrollY + scroll.height / 4 - view.totalPaddingTop).coerceAtLeast(0)) ?: 0
+                            val y = ((layout?.getLineTop(line) ?: scrollY) - scrollY).toDouble() / scroll.height.coerceAtLeast(1)
+                            val offset = if (scrollY == 0) 0 else layout?.getLineStart(line) ?: textOffsetForProgress(fraction, text.length)
+                            currentScroll(fraction, offset, if (scrollY == 0) 0.0 else y.coerceIn(0.0, 1.0))
+                        }
                     }
-                    scroll.scrollTo(0, targetY.coerceIn(0, total))
-                    state.restoring = false
-                }
-                state.textSize = fontSize
-                state.font = font
-                state.content = text
-            },
-        )
+                    scroll
+                },
+                update = { scroll ->
+                    val textView = scroll.getChildAt(0) as TextView
+                    val state = scroll.tag as ReaderViewState
+                    val needsRestore = state.content !== text || state.textSize != fontSize || state.font != font
+                    if (needsRestore) state.restoring = true
+                    textView.textSize = fontSize
+                    if (needsRestore) textView.text = paragraphText(text, textView.textSize)
+                    textView.markMatch(match, 0)
+                    textView.setLineSpacing(textView.textSize * .26f, 1f)
+                    textView.typeface = typeface(font)
+                    textView.setTextColor(palette.foreground)
+                    textView.setBackgroundColor(palette.background)
+                    scroll.setBackgroundColor(palette.background)
+                    if (needsRestore) scroll.doOnLayout {
+                        val total = (textView.height - scroll.height).coerceAtLeast(0)
+                        val layout = textView.layout
+                        val targetY = when {
+                            initialProgress >= 1.0 -> total
+                            layout != null -> layout.getLineTop(layout.getLineForOffset(initialOffset.coerceIn(0, text.length))) -
+                                (initialY * scroll.height).toInt()
+                            else -> (initialProgress * total).toInt()
+                        }
+                        scroll.scrollTo(0, targetY.coerceIn(0, total))
+                        state.restoring = false
+                    }
+                    state.textSize = fontSize
+                    state.font = font
+                    state.content = text
+                },
+            )
+        }
         if (controlsVisible) TextNavigation(progress, progress > 0, progress < 1,
             onTurn = { direction -> holder[0]?.let { it.smoothScrollBy(0, (direction * it.height * 0.85).toInt()) } },
-            onSeek = { value -> holder[0]?.let { it.scrollTo(0, ((it.getChildAt(0).height - it.height).coerceAtLeast(0) * value).toInt()) } },
+            onSeek = { value -> onSeekStart(); holder[0]?.let { it.scrollTo(0, ((it.getChildAt(0).height - it.height).coerceAtLeast(0) * value).toInt()) } },
         )
     }
+}
+
+/** Overlay the match without changing paragraph layout, selection or source offsets. */
+private class SearchHighlight : android.text.style.BackgroundColorSpan(0x80ffbf26.toInt())
+
+private fun TextView.markMatch(match: IntRange?, start: Int) {
+    val text = text as? android.text.Spannable ?: return
+    val left = (match?.first?.minus(start) ?: 0).coerceAtLeast(0)
+    val right = (match?.last?.plus(1)?.minus(start) ?: 0).coerceAtMost(text.length)
+    val highlights = text.getSpans(0, text.length, SearchHighlight::class.java)
+    val existing = highlights.singleOrNull()
+    if (existing != null && text.getSpanStart(existing) == left && text.getSpanEnd(existing) == right) return
+    highlights.forEach(text::removeSpan)
+    if (left < right) text.setSpan(SearchHighlight(), left, right, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 }
 
 /** Use one span for the whole passage. Preserve every UTF-16 offset used for selection and resume. */
@@ -465,6 +532,7 @@ internal suspend fun measuredTextPages(text: String, width: Int, height: Int, pa
 @Composable
 private fun FacingTextPages(
     text: String, offset: Int, fontSize: Float, font: String, palette: EpubReaderPalette,
+    match: IntRange?, jump: Int, onSeekStart: () -> Unit,
     facing: Boolean, controlsVisible: Boolean, onPageChanged: (Double, Int) -> Unit, onAsk: (String) -> Unit, onContentTap: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -492,7 +560,7 @@ private fun FacingTextPages(
                 val count = pageStarts.size
                 val spreadCount = (count + columns - 1) / columns
                 val initialSpread = pageStarts.indexOfLast { it <= offset }.coerceAtLeast(0) / columns
-                val pager = rememberPagerState(initialPage = initialSpread, pageCount = { spreadCount })
+                val pager = key(jump) { rememberPagerState(initialPage = initialSpread, pageCount = { spreadCount }) }
                 LaunchedEffect(pager) {
                     // Preserve the precise source offset on reflow. Only actual page turns replace it.
                     var previous = initialSpread
@@ -521,6 +589,7 @@ private fun FacingTextPages(
                                     } },
                                     update = { tv ->
                                         if (tv.text.toString() != passage) tv.text = paragraphText(passage, size)
+                                        tv.markMatch(match, start)
                                         tv.textSize = fontSize
                                         tv.setLineSpacing(spacing, 1f)
                                         tv.typeface = typeface(font)
@@ -535,7 +604,7 @@ private fun FacingTextPages(
                         pager.currentPage * columns.toDouble() / count, pager.canScrollBackward, pager.canScrollForward,
                         status = "Page ${pager.currentPage * columns + 1} of $count",
                         onTurn = { direction -> scope.launch { pager.animateScrollToPage((pager.currentPage + direction).coerceIn(0, spreadCount - 1)) } },
-                        onSeek = { fraction -> scope.launch { pager.scrollToPage((fraction * count).toInt().coerceAtMost(count - 1) / columns) } },
+                        onSeek = { fraction -> onSeekStart(); scope.launch { pager.scrollToPage((fraction * count).toInt().coerceAtMost(count - 1) / columns) } },
                     )
                 }
             }

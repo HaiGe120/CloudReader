@@ -11,13 +11,14 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 import io.github.haige120.cloudreader.core.application.nextBookRevision
+import io.github.haige120.cloudreader.core.application.latestOpen
 import io.github.haige120.cloudreader.domain.ChatMessage
 import io.github.haige120.cloudreader.domain.ConversationJsonAdapter
 import io.github.haige120.cloudreader.domain.nowFoundationSeconds
 
 // A device anchor describes one position in one edition. Never import a peer's locator.
 private fun BookRow.anchorFor(incoming: BookRow): String? =
-    localLocation?.takeIf { format == incoming.format && kotlin.math.abs(progress - incoming.progress) < 1e-9 }
+    localLocation?.takeIf { format == incoming.format && progress == incoming.progress }
 
 @Dao
 interface LibraryDao {
@@ -31,33 +32,33 @@ interface LibraryDao {
     @Transaction
     suspend fun updateOpened(id: String, openedAt: Double) {
         val current = book(id) ?: return
-        putBook(current.copy(lastOpenedAt = openedAt, modifiedAt = nextBookRevision(current.modifiedAt, openedAt)))
+        putBook(current.copy(lastOpenedAt = openedAt))
     }
     @Query("UPDATE books SET progress = :progress, localLocation = :localLocation, modifiedAt = :modifiedAt WHERE id = :id")
     suspend fun updateProgressFields(id: String, progress: Double, localLocation: String?, modifiedAt: Double): Int
-    @Query("UPDATE books SET isBookmarked = CASE WHEN isBookmarked = 0 THEN 1 ELSE 0 END, modifiedAt = :modifiedAt WHERE id = :id")
-    suspend fun toggleBookmark(id: String, modifiedAt: Double): Int
     @Query("SELECT * FROM book_deletions") suspend fun bookDeletions(): List<BookTombstoneRow>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putBookDeletion(item: BookTombstoneRow)
     @Query("DELETE FROM book_deletions WHERE bookID = :id") suspend fun clearBookDeletion(id: String)
 
+    /** A metadata edit, including its provenance, is based on the current durable row. */
     @Transaction
-    suspend fun renameBook(id: String, title: String, now: Double): Boolean {
-        val name = title.trim()
-        if (name.isEmpty()) return false
-        val current = book(id) ?: return false
-        if (current.title != name) {
-            val revision = nextBookRevision(current.modifiedAt, now)
-            putBook(current.copy(title = name, modifiedAt = revision))
-        }
-        return true
+    suspend fun editBook(id: String, update: (BookRow) -> BookRow): BookRow? {
+        val current = book(id) ?: return null
+        val changed = update(current)
+        if (changed != current) putBook(changed)
+        return changed
     }
 
     @Transaction
-    suspend fun setProgressIfNeeded(id: String, progress: Double, localLocation: String?, modifiedAt: Double): Boolean {
+    suspend fun setProgressIfNeeded(
+        id: String, progress: Double, localLocation: String?, modifiedAt: Double,
+        expectedProgress: Double? = null, expectedFile: String? = null,
+    ): Boolean {
         val current = book(id) ?: return false
-        if (kotlin.math.abs(progress - current.progress) < 0.01 && localLocation == current.localLocation) return false
-        return updateProgressFields(id, progress, localLocation, nextBookRevision(current.modifiedAt, modifiedAt)) > 0
+        if (expectedProgress != null && (expectedProgress != current.progress || expectedFile != current.fileName)) return false
+        if (progress == current.progress && localLocation == current.localLocation) return true
+        val revision = if (progress == current.progress) current.modifiedAt else nextBookRevision(current.modifiedAt, modifiedAt)
+        return updateProgressFields(id, progress, localLocation, revision) > 0
     }
 
     @Transaction
@@ -109,22 +110,27 @@ interface LibraryDao {
     suspend fun installSyncedBookIfUnchanged(
         row: BookRow, expectedCurrent: BookRow?, allowEqualTime: Boolean, sameContent: Boolean,
     ): Boolean {
-        if (book(row.id) != expectedCurrent) return false
+        val latest = book(row.id)
+        if (latest?.copy(lastOpenedAt = expectedCurrent?.lastOpenedAt) != expectedCurrent) return false
         if (expectedCurrent != null && (row.modifiedAt < expectedCurrent.modifiedAt ||
             row.modifiedAt == expectedCurrent.modifiedAt && !allowEqualTime)) return false
         val tombstone = bookDeletion(row.id)
         if (tombstone != null && tombstone.deletedAt >= row.modifiedAt) return false
-        putBook(row.copy(localLocation = if (sameContent) expectedCurrent?.anchorFor(row) else null))
+        putBook(row.copy(localLocation = if (sameContent) expectedCurrent?.anchorFor(row) else null,
+            lastOpenedAt = latestOpen(row.lastOpenedAt, latest?.lastOpenedAt)))
         clearBookDeletion(row.id)
         return true
     }
 
     @Transaction
     suspend fun updateSyncedBookMetadataIfUnchanged(row: BookRow, expectedCurrent: BookRow): Boolean {
-        if (book(row.id) != expectedCurrent || row.modifiedAt != expectedCurrent.modifiedAt) return false
+        val latest = book(row.id) ?: return false
+        if (latest.copy(lastOpenedAt = expectedCurrent.lastOpenedAt) != expectedCurrent ||
+            row.modifiedAt < expectedCurrent.modifiedAt || row.format != expectedCurrent.format) return false
         val tombstone = bookDeletion(row.id)
         if (tombstone != null && tombstone.deletedAt >= row.modifiedAt) return false
-        putBook(row.copy(fileName = expectedCurrent.fileName, localLocation = expectedCurrent.anchorFor(row)))
+        putBook(row.copy(fileName = latest.fileName, localLocation = latest.anchorFor(row),
+            lastOpenedAt = latestOpen(latest.lastOpenedAt, row.lastOpenedAt)))
         clearBookDeletion(row.id)
         return true
     }

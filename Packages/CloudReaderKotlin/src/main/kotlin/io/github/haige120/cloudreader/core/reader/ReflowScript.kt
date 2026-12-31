@@ -4,7 +4,14 @@ package io.github.haige120.cloudreader.core.reader
 object ReflowScript {
     val script = """
 (function(){
- let mode='PAGE',gap=28,stride=innerWidth+28, columns=1, configured=false, lastConfig,pendingRestore=null,configEpoch=0,restoreEpoch=0;
+ ${PassageScript.install}
+ const map=window.cloudPassage;
+ // Android WebView can report the zoomed-out overflow width as innerWidth. Use
+ // the CSS layout viewport that actually sizes 100vw columns and 100vh pages.
+ const viewWidth=()=>Math.min(innerWidth,document.documentElement.clientWidth||innerWidth);
+ const viewHeight=()=>Math.min(innerHeight,document.documentElement.clientHeight||innerHeight);
+ let moved=false, relativeY=0, pageCount=1, spacer=null;
+ let mode='PAGE',gap=28,stride=viewWidth()+28, columns=1, configured=false, lastConfig,pendingRestore=null,configEpoch=0,restoreEpoch=0;
  const typography=`${EpubFormatting.typography}
     body * { max-width:100%; box-sizing:border-box; }
     img { max-width:100%; max-height:90vh; object-fit:contain; }
@@ -18,9 +25,11 @@ object ReflowScript {
     body[data-cloudreader-cover] img { display:block; width:100%; height:100vh; max-height:100vh; }
  `;
  const scrollElement=()=>document.scrollingElement||document.documentElement;
- const extent=()=>Math.max(0,mode==='SCROLL'?scrollElement().scrollHeight-innerHeight:scrollElement().scrollWidth-innerWidth);
+ const extent=()=>Math.max(0,mode==='SCROLL'?scrollElement().scrollHeight-viewHeight():scrollElement().scrollWidth-viewWidth());
  const progress=()=>extent()===0?0:(mode==='SCROLL'?scrollY:scrollX)/extent();
- const textAnchor=()=>{let offset=0;const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){const range=document.createRange();range.selectNodeContents(node);const rects=Array.from(range.getClientRects());if(rects.some(r=>r.right>0&&r.left<innerWidth&&r.bottom>0&&r.top<innerHeight)){let lo=0,hi=node.length;while(lo<hi){const mid=(lo+hi)>>1;range.setStart(node,mid);range.setEnd(node,Math.min(node.length,mid+1));const r=range.getBoundingClientRect();if(mode==='SCROLL'?r.bottom<=0:r.right<=0)lo=mid+1;else hi=mid;}return offset+lo;}offset+=node.length;}return 0;};
+ const textAnchor=()=>{
+    const point=map.capture();relativeY=point?point.y:0;return point?point.offset:0;
+ };
  // A resize callback arrives after the browser has already rewrapped the text.
  // Keep the passage that was reported before that resize until the reader moves.
  let passage=null, restoredY=null;
@@ -45,13 +54,50 @@ object ReflowScript {
     }
     return false;
  };
- const restoreAnchor=offset=>{passage=offset;
-    // A zero anchor includes the chapter heading, cover, or generated title above the first text node.
-    if(beginsChapter(offset)){passage=0;scrollTo(0,0);restoredY=mode==='SCROLL'?0:null;report();return;}
-    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(offset<node.length){const range=document.createRange();range.setStart(node,offset);range.setEnd(node,Math.min(node.length,offset+1));const rect=range.getBoundingClientRect();if(mode==='SCROLL'){scrollTo(0,scrollY+rect.top);restoredY=scrollY;}else scrollTo(Math.floor((scrollX+rect.left)/stride)*stride,0);report();return;}offset-=node.length;}report();};
+ const horizontal=x=>scrollTo(Math.min(extent(),Math.max(0,Math.floor(x/stride)*stride)),0);
+ const restoreAnchor=(offset,y=0,length=0)=>{
+    passage=offset;relativeY=y;
+    const r=map.range(offset,length);
+    if(length>0)map.mark(r);
+    if(!length && !offset){scrollTo(0,0);restoredY=mode==='SCROLL'?0:null;}
+    else if(r){
+        const rect=r.getClientRects()[0]||r.getBoundingClientRect();
+        if(mode==='SCROLL'){scrollTo(0,scrollY+rect.top-y*viewHeight());restoredY=scrollY;}
+        else horizontal(scrollX+rect.left);
+    }
+    map.refresh();report();
+ };
+ const measure=()=>{
+    if(spacer)spacer.remove();spacer=null;
+    if(mode==='SCROLL')return;
+    const css=getComputedStyle(document.body);
+    const actualGap=parseFloat(css.columnGap);
+    stride=viewWidth()+(Number.isFinite(actualGap)?actualGap:gap);
+    const width=document.body.scrollWidth;
+    pageCount=Math.max(1,Math.ceil((width+gap-1)/(stride/columns)));
+    if(columns===2){
+        const content=document.createRange();content.selectNodeContents(document.body);
+        const right=content.getBoundingClientRect().right+scrollX;
+        if(right>0 && right<stride/2)pageCount=1;
+        // Supply the empty half of an odd final spread without inserting text or another page.
+        if(pageCount>1 && pageCount%2){
+            spacer=document.createElementNS('http://www.w3.org/1999/xhtml','div');
+            spacer.style.cssText='position:absolute;top:0;width:1px;height:1px;pointer-events:none;left:'+
+                (Math.floor(pageCount/columns)*stride+viewWidth()-1)+'px';
+            document.documentElement.appendChild(spacer);
+        }
+    }
+ };
  let timer;
- const report=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(pendingRestore||innerWidth<=0||innerHeight<=0)return;const pages=mode==='SCROLL'?Math.max(1,Math.ceil(scrollElement().scrollHeight/innerHeight)):Math.max(1,Math.ceil((scrollElement().scrollWidth+gap)/stride));const physical=mode==='SCROLL'?Math.floor(scrollY/innerHeight)+1:Math.round(scrollX/stride)*columns+1;nativeReader.location(Math.max(0,Math.min(1,progress())),physical,mode==='SCROLL'?pages:pages*columns,currentPassage());},150);};
+ const report=()=>{clearTimeout(timer);timer=setTimeout(()=>{
+    if(pendingRestore||viewWidth()<=0||viewHeight()<=0)return;
+    const pages=mode==='SCROLL'?Math.max(1,Math.ceil(scrollElement().scrollHeight/viewHeight())):pageCount;
+    const physical=mode==='SCROLL'?Math.floor(scrollY/viewHeight())+1:Math.round(scrollX/stride)*columns+1;
+    nativeReader.location(Math.max(0,Math.min(1,progress())),Math.min(physical,pages),pages,currentPassage(),relativeY,moved);
+    moved=false;
+ },150);};
  const showFragment=id=>{
+    moved=true;
     const element=document.getElementById(id)||document.getElementsByName(id)[0];
     if(!element) scrollTo(0,0);
     else {
@@ -61,27 +107,31 @@ object ReflowScript {
     }
     report();
  };
- const applyPending=()=>{if(!pendingRestore||!configured||innerWidth<=0||innerHeight<=0)return;document.body.getBoundingClientRect();const target=pendingRestore;pendingRestore=null;passage=null;restoredY=null;if(target.fragment!==undefined)showFragment(target.fragment);else if(target.anchor!==undefined)restoreAnchor(target.anchor);else{if(mode==='SCROLL')scrollTo(0,target.fraction*extent());else scrollTo(Math.min(extent(),Math.round(target.fraction*extent()/stride)*stride),0);report();}};
+ const applyPending=()=>{if(!pendingRestore||!configured||viewWidth()<=0||viewHeight()<=0)return;document.body.getBoundingClientRect();const target=pendingRestore;pendingRestore=null;passage=null;restoredY=null;if(target.fragment!==undefined)showFragment(target.fragment);else if(target.anchor!==undefined)restoreAnchor(target.anchor,target.y,target.length);else{if(mode==='SCROLL'){scrollTo(0,target.fraction*extent());restoredY=scrollY;}else scrollTo(Math.min(extent(),Math.round(target.fraction*extent()/stride)*stride),0);report();}};
  window.reader={
  restoreFragment(fragment){restoreEpoch++;pendingRestore={fragment};requestAnimationFrame(applyPending);},
  nearby(){
-    const anchor=textAnchor();
+    const anchor=map.capture()?.offset||0;
     const text=document.body.textContent;
     return text.slice(Math.max(0,anchor-3000),anchor+6000).trim();
  },
- restoreSource(offset){restoreEpoch++;pendingRestore={anchor:Math.max(0,offset)};requestAnimationFrame(applyPending);},
- configure(size,font,bg,fg,layout){const epoch=++configEpoch,restoration=restoreEpoch,target=pendingRestore;const hadConfig=configured;const anchor=hadConfig?currentPassage():0;configured=true;lastConfig=[size,font,bg,fg,layout];mode=layout;columns=layout==='SPREAD'&&innerWidth>=700?2:1;stride=innerWidth+gap;
- const margin=Math.max(22,Math.min(42,innerWidth*.045));
+ restoreSource(offset,y=0,length=0){
+    restoreEpoch++;pendingRestore={anchor:!length && beginsChapter(offset)?0:Math.max(0,offset),y,length};
+    requestAnimationFrame(applyPending);
+ },
+ clearMatch(){map.clear();},
+ configure(size,font,bg,fg,layout){const epoch=++configEpoch,restoration=restoreEpoch,target=pendingRestore;const hadConfig=configured;const anchor=hadConfig?currentPassage():0,keepY=relativeY;configured=true;lastConfig=[size,font,bg,fg,layout];mode=layout;columns=layout==='SPREAD'&&viewWidth()>=700?2:1;stride=viewWidth()+gap;
+ const margin=Math.max(22,Math.min(42,viewWidth()*.045));
  let style=document.getElementById('reader-style');if(!style){style=document.createElementNS('http://www.w3.org/1999/xhtml','style');style.id='reader-style';document.head.appendChild(style);}
  style.textContent=typography+'html,body{margin:0;background:'+bg+';color:'+fg+';font:'+size+'px/1.5 '+font+';overflow-wrap:anywhere;}'+
    (layout==='SCROLL'?'body{padding:0 '+margin+'px;max-width:780px;margin:auto;}':
-   'html{overflow:hidden;}body{width:100vw;height:100vh;column-width:'+((innerWidth-gap*(columns-1))/columns)+'px;column-gap:'+gap+'px;column-fill:auto;}body>:not(img){padding-inline:'+margin+'px;}');
- requestAnimationFrame(()=>{if(epoch!==configEpoch)return;if(pendingRestore)applyPending();else if(restoration!==restoreEpoch)return;else if(target){pendingRestore=target;applyPending();}else if(hadConfig)restoreAnchor(anchor);else report();});},
+   'html{overflow:hidden;}body{width:100vw;height:100vh;column-width:'+((viewWidth()-gap*(columns-1))/columns)+'px;column-gap:'+gap+'px;column-fill:auto;}body>:not(img){padding-inline:'+margin+'px;}');
+ requestAnimationFrame(()=>{if(epoch!==configEpoch)return;measure();if(pendingRestore)applyPending();else if(restoration!==restoreEpoch)return;else if(target){pendingRestore=target;applyPending();}else if(hadConfig)restoreAnchor(anchor,keepY);else report();});},
  restore(fraction){restoreEpoch++;pendingRestore={fraction:Math.max(0,Math.min(1,fraction))};requestAnimationFrame(applyPending);},
- turn(direction){const current=mode==='SCROLL'?scrollY:scrollX;const amount=mode==='SCROLL'?innerHeight*.85:stride;const target=Math.max(0,Math.min(extent(),current+direction*amount));if(Math.abs(target-current)<2){nativeReader.boundary(direction);return;}passage=null;restoredY=null;if(mode==='SCROLL')scrollTo(0,target);else scrollTo(target,0);report();}
+ turn(direction){const current=mode==='SCROLL'?scrollY:scrollX;const amount=mode==='SCROLL'?viewHeight()*.85:stride;const target=Math.max(0,Math.min(extent(),current+direction*amount));if(Math.abs(target-current)<2){nativeReader.boundary(direction);return;}moved=true;passage=null;restoredY=null;if(mode==='SCROLL')scrollTo(0,target);else scrollTo(target,0);report();}
  };
  addEventListener('scroll',()=>{
-    if(mode==='SCROLL' && scrollY!==restoredY){passage=null;restoredY=null;}
+    if(mode==='SCROLL' && scrollY!==restoredY && !pendingRestore){passage=null;restoredY=null;moved=true;}
     report();
  },{passive:true});
  addEventListener('resize',()=>{if(lastConfig)reader.configure(...lastConfig);});
