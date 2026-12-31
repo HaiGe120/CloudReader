@@ -132,6 +132,9 @@ object PublicationLoader {
         }
         val bodies = document.getAllElements().filter { it.tagName().substringAfter(':') == "body" }
         require(bodies.isNotEmpty()) { "The FB2 has no readable body." }
+        // A single FB2 body can contain many titled sections. Use the book title for a
+        // match anywhere in that body without splitting it or changing existing positions.
+        val bookTitle = if (bodies.size == 1) BookMetadata.fb2(document).title else null
         val chapters = bodies.mapIndexed { i, body ->
             body.getAllElements().toList().forEach { element ->
                 when (element.tagName().substringAfter(':')) {
@@ -145,7 +148,8 @@ object PublicationLoader {
                 }
                 element.attributes().firstOrNull { it.key.endsWith(":href") }?.let { element.attr("href", it.value) }
             }
-            val title = body.selectFirst("h2,h3")?.text()?.takeIf { it.isNotBlank() } ?: "Part ${i + 1}"
+            val title = bookTitle ?: body.attr("name").takeIf { it.isNotBlank() }
+                ?: body.select("h2,h3").singleOrNull()?.text()?.takeIf { it.isNotBlank() } ?: "Part ${i + 1}"
             val target = File(root, "part-$i.html")
             sanitize(body, target, root)
             PublicationChapter(title, target)

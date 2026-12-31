@@ -101,6 +101,20 @@ class ReadingExperienceTest {
         assertEquals(0.0, spineProgress(0, 1.0, 0), 0.0)
     }
 
+    @Test fun fb2SearchDoesNotLabelLaterSectionsWithTheFirstHeading() = runBlocking {
+        val source = tmp.newFile("walks.fb2").apply {
+            writeText("""<FictionBook><description><title-info><book-title>Collected Walks</book-title></title-info></description>
+                <body><section><title><p>On the water</p></title><p>First walk</p></section>
+                <section><title><p>The far side</p></title><p>Last walk</p></section></body></FictionBook>""")
+        }
+        val prepared = PublicationLoader.prepare(source, tmp.newFolder("walks"))
+        val match = BookSearchIndex.prepared(prepared).search("Last walk").matches.single()
+        assertEquals("Collected Walks", match.sectionTitle)
+        val body = BookSearchIndex.bodyText(prepared.chapters.single().file.readText())
+        assertEquals(body.indexOf("Last walk"), match.place.offset)
+        assertEquals(0, match.place.section)
+    }
+
     @Test fun embeddedMetadataUsesLabelsAndFallsBackWithoutInventingAnAuthor() {
         val fb = tmp.newFile("story.fb2").apply { writeText("""<FictionBook><description><title-info>
             <author><first-name>Mei</first-name><last-name>Yu</last-name></author><book-title>Hill</book-title>

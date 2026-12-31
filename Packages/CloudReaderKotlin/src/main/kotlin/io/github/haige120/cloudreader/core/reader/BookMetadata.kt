@@ -20,7 +20,7 @@ data class BookMetadata(val title: String? = null, val author: String? = null, v
                     require(zip.size() <= 25_000)
                     fields(zip.epubPackage().second, "metadata")
                 }
-                "fb2" -> fields(xmlDocument(prefix(file, 2 * 1024 * 1024)), "title-info")
+                "fb2" -> fb2(xmlDocument(prefix(file, 2 * 1024 * 1024)))
                 "cbz" -> ZipFile(file).use { zip ->
                     require(zip.size() <= 25_000)
                     val name = zip.entries().asSequence().first {
@@ -48,8 +48,10 @@ data class BookMetadata(val title: String? = null, val author: String? = null, v
         }
 
         private val Element.key get() = tagName().substringAfter(':').lowercase()
+        internal fun fb2(doc: Element) = fields(doc, "title-info")
+
         private fun fields(doc: Element, name: String): BookMetadata {
-            val fields = doc.getAllElements().first { it.key == name }.children()
+            val fields = doc.getAllElements().firstOrNull { it.key == name }?.children() ?: return BookMetadata()
             val names = fields.mapNotNull { element ->
                 when (element.key) {
                     "creator" -> {

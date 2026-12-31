@@ -491,7 +491,8 @@ internal class PdfBookSearch(
             searchJob = scope.launch {
                 val boxes = withContext(Dispatchers.IO) { matchBounds(hit) }
                 if (view.pdfDocument !== document || boxes.isEmpty()) return@launch
-                view.setHighlights(boxes.map { Highlight(PdfRect(page, it), 0x80ffbf26.toInt()) })
+                // PdfView multiplies its paint into the page. A translucent color darkens the paper.
+                view.setHighlights(boxes.map { Highlight(PdfRect(page, it), 0xffffdb65.toInt()) })
                 val first = boxes.first()
                 view.scrollToPosition(PdfPoint(page, first.centerX(), first.centerY()))
             }

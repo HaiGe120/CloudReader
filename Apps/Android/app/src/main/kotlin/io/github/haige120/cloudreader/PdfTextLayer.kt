@@ -43,7 +43,11 @@ internal class PdfTextLayer(private val context: Context, private val file: File
                         if (offset >= match.place.offset + match.length) break
                         offset += glyph.unicode.length
                         if (offset <= match.place.offset) continue
-                        boxes += RectF(glyph.x, glyph.y - glyph.height, glyph.x + glyph.width, glyph.y)
+                        // PDFBox reports a baseline and an estimated glyph height. Include the
+                        // descender and the full capital height for a readable selection band.
+                        val em = glyph.fontSizeInPt
+                        val above = maxOf(glyph.height, em * .82f)
+                        boxes += RectF(glyph.x, glyph.y - above, glyph.x + glyph.width, glyph.y + em * .18f)
                     }
                 }
                 super.writeString(text, positions)
