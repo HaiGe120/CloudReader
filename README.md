@@ -24,17 +24,17 @@ CloudReader is an open-source reader for your DRM-free books and comics. Read of
 | --- | --- |
 | iPhone and iPad (iOS or iPadOS 26+) | [App Store](https://apps.apple.com/app/id6825674209) |
 | Mac (macOS 15+) | [Mac App Store](https://apps.apple.com/app/id6825674416) |
-| Android 12+ (API 31) | [1.2.8 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-android-debug.apk) (debug signed) |
-| Windows 10 or 11 x64 | [1.2.8 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-windows.msi) (unsigned) |
-| Linux (Debian 12 amd64) | [1.2.8 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-linux.deb) |
+| Android 12+ (API 31) | [1.3.0 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-android-debug.apk) (debug signed) |
+| Windows 10 or 11 x64 | [1.3.0 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-windows.msi) (unsigned) |
+| Linux (Debian 12 amd64) | [1.3.0 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-linux.deb) |
 
-[1.2.8 release notes and checksums](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.8-unified-preview) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
+[All three installers](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-all-platforms-preview.zip) · [Release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.0-unified-preview) · [SHA-256 checksums](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/SHA256SUMS) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
 
-**Android upgrades.** The 1.2.8 preview uses the same signing key as 1.2.1 through 1.2.7. If you use 1.2.0, keep your installation and library intact. Its signing key is different, so you can’t upgrade in place.
+**Android upgrades.** Install this APK over a GitHub preview from 1.2.1 through 1.2.8 to keep your library. The 1.2.0 preview and the temporary 1.3.0 GitHub Actions test APK used different signing keys. If you use either, keep your existing installation and its data. You can’t upgrade those builds in place.
 
 ## What’s new in 1.3
 
-These changes are available to test on **Android, Windows and Linux**.
+The [1.3.0 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.0-unified-preview) is available for **Android, Windows and Linux**.
 
 - **Find a line you remember.** Search EPUB, FB2, TXT or a PDF with selectable text. Preview matches and step through them. Choose **Back** to return to where you started, or close the search bar to keep reading at the match.
 - **Find a book by its author.** Search by title or author, then narrow the shelf to **Favorites**, **Reading** or **Finished**. You can mark a book as finished from its menu.
@@ -42,11 +42,7 @@ These changes are available to test on **Android, Windows and Linux**.
 - **Ask about a selection.** Select a passage in an EPUB and choose **Ask AI**. Review the excerpt and decide whether to include it before sending.
 - **Sync your latest position.** Rename a book or add it to Favorites on one device without losing a newer reading position saved on another.
 
-**Trying 1.3 on Android?** Use a separate device or emulator. The test APK has a different signing key from the 1.2.8 preview. Keep your existing app installed to protect your library.
-
-[1.3 source](https://github.com/HaiGe120/CloudReader/tree/codex/reader-1.3.0-tests) · [Test results and downloads](https://github.com/HaiGe120/CloudReader/actions/runs/53002560729)
-
-Sign in to GitHub and choose `app-android`, `app-windows` or `app-linux` under **Artifacts**. These test downloads expire on March 31, 2027. [Download help](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+[1.3.0 source](https://github.com/HaiGe120/CloudReader/tree/v1.3.0-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/runs/53002560729)
 
 ## Platform support
 
@@ -97,7 +93,7 @@ Sync one device at a time. Let the first finish before syncing the next so one d
 
 Ask a paired agent “What am I reading?” to get the title and your progress. Pairing shares library titles, book IDs, progress, last-opened times and revisions. The companion excludes book text, file paths and chats from its replies. You decide whether the agent can open a book or change your place during the session. Changes can sync to your other devices.
 
-[Download the companion](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-MCP.zip) and follow the [pairing guide](https://github.com/HaiGe120/CloudReader/blob/404d44502a3ee8ae4cd49b63c2702f823b654699/Tools/CloudReaderMCP/README.md). In CloudReader, open **Settings → Agent access → Set up MCP**.
+[Download the companion](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-MCP.zip) and follow the [pairing guide](https://github.com/HaiGe120/CloudReader/blob/28699010a7e095df31848e3defb0ce16ae45b235/Tools/CloudReaderMCP/README.md). In CloudReader, open **Settings → Agent access → Set up MCP**.
 
 ## Build from source
 
