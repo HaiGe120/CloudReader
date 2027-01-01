@@ -20,13 +20,13 @@ CloudReader is an open-source reader for your DRM-free books and comics. Read of
 
 ## Downloads
 
-| Device | Get CloudReader | Requirements |
-| --- | --- | --- |
-| iPhone and iPad | [App Store](https://apps.apple.com/app/id6825674209) | iOS or iPadOS 26+ |
-| Mac | [Mac App Store](https://apps.apple.com/app/id6825674416) | macOS 15+ |
-| Android | [1.2.8 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-android-debug.apk) | Android 12+ (API 31), debug signed |
-| Windows | [1.2.8 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-windows.msi) | Windows 10 or 11 x64, unsigned installer |
-| Linux | [1.2.8 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-linux.deb) | Debian 12 amd64 |
+| Platform | Download |
+| --- | --- |
+| iPhone and iPad (iOS or iPadOS 26+) | [App Store](https://apps.apple.com/app/id6825674209) |
+| Mac (macOS 15+) | [Mac App Store](https://apps.apple.com/app/id6825674416) |
+| Android 12+ (API 31) | [1.2.8 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-android-debug.apk) (debug signed) |
+| Windows 10 or 11 x64 | [1.2.8 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-windows.msi) (unsigned) |
+| Linux (Debian 12 amd64) | [1.2.8 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-linux.deb) |
 
 [1.2.8 release notes and checksums](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.8-unified-preview) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
 
