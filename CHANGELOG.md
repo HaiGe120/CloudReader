@@ -7,7 +7,7 @@
 - See time spent reading each book on this device. Timing pauses in the background. Android can also show an optional time-only notification.
 - Open **Settings → Sync & Storage** for destination controls, last sync time and manual sync. AI settings have their own page.
 
-[Downloads and upgrade notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview)
+[Downloads and upgrade notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/runs/53122476801) · [Upgrade checks](docs/engineering/evidence/RELEASE-1.3.1.md)
 
 ## Android, Windows and Linux 1.3.0 preview — 2027-01-01
 

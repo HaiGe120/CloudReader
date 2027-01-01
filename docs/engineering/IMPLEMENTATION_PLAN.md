@@ -6,7 +6,7 @@ Prepared 2026-10-20. Foundations and the shared v1 contract are complete. A01/A0
 
 The current iOS library, appearance controls, active reading time and Sync & Storage are the reference for this release. Work is confined to the Kotlin presentation and timer, shared Compose UI, Android and desktop hosts and tests, versioning, notices and release documentation. Keep the v1 contract, existing credentials, reader locators and saved layouts intact.
 
-Acceptance covers compact and wide layouts, restoring a favorite and exact reading position during an APK upgrade, pause and resume, in-page appearance and reset, isolated sync settings, tests on both packaged desktop runtimes, coordinated builds, and verification of the three public downloads.
+Acceptance covers compact and wide layouts, restoring a favorite and exact reading position during an APK upgrade, pause and resume, in-page appearance and reset, isolated sync settings, tests on both packaged desktop runtimes, coordinated builds, and verification of the three public downloads. [Release checks and results](evidence/RELEASE-1.3.1.md) cover the two Android emulators, both desktop runtimes and all 18 downloaded assets.
 
 ## Milestones and order
 

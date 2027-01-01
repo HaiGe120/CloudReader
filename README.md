@@ -4,7 +4,7 @@
 
 CloudReader is an open-source reader for your DRM-free books and comics. Read offline without an account. AI, translation and sync are optional.
 
-[iPhone and iPad](https://apps.apple.com/app/id6825674209) · [Mac](https://apps.apple.com/app/id6825674416) · [Android, Windows and Linux](#downloads) · [What’s new in 1.3](#whats-new-in-13)
+[iPhone and iPad](https://apps.apple.com/app/id6825674209) · [Mac](https://apps.apple.com/app/id6825674416) · [Android, Windows and Linux](#downloads) · [What’s new in 1.3.1](#whats-new-in-131)
 
 <p align="center">
   <img src="https://is1-ssl.mzstatic.com/image/thumb/PurpleSource211/v4/9b/1e/75/9b1e75cf-0c00-2a1a-6f03-0113e70630ec/01-AI.png/600x1300bb.jpg" width="32%" alt="Ask AI about a highlighted passage and see the answer alongside it on iPhone">
@@ -32,7 +32,7 @@ CloudReader is an open-source reader for your DRM-free books and comics. Read of
 
 **Android upgrades.** The release APK uses the same preview key as the public 1.3.0 and 1.2.1–1.2.8 releases. Install it over those versions to keep your library. The 1.2.0 preview and temporary GitHub Actions test APKs have different keys. If Android refuses an update, keep the existing installation and its data.
 
-## What’s new in 1.3
+## What’s new in 1.3.1
 
 The [1.3.1 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview) is available for **Android, Windows and Linux**.
 
@@ -43,7 +43,7 @@ The [1.3.1 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-
 - **Find a passage.** Search EPUB, FB2, TXT or a PDF with selectable text. Choose **Back** to return to the previous passage.
 - **Manage sync.** Open **Settings → Sync & Storage** to choose destinations, see the last sync and sync now.
 
-[1.3.1 source](https://github.com/HaiGe120/CloudReader/tree/v1.3.1-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/workflows/apps.yml?query=branch%3Acodex%2Freading-ui-1.3.1)
+[1.3.1 source](https://github.com/HaiGe120/CloudReader/tree/v1.3.1-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/runs/53122476801) · [Upgrade checks](docs/engineering/evidence/RELEASE-1.3.1.md)
 
 ## Platform support
 
@@ -52,9 +52,9 @@ Read **EPUB, PDF, TXT, FB2 and CBZ** on all five platforms. The Mac app also rea
 <details>
 <summary>Reading and organizing your library</summary>
 
-Choose a theme, change the type size in reflowable books and use **Continue Reading** to reopen your most recent book. Tap or click the progress indicator to bring back the reader controls.
+Choose a theme, change the type size in reflowable books and use **Continue Reading** to reopen your last unfinished book. Tap or click the progress indicator to bring back the reader controls.
 
-On Android, Windows and Linux, choose **Rename** in a book’s **•••** menu. Renaming keeps your reading position, favorites and original file. Choose **Default** in **View and sort** for import order. Android shows the embedded cover of an EPUB or FB2, the first image of a CBZ or the first page of a PDF.
+On Android, Windows and Linux, choose **Rename** in a book’s **•••** menu. Renaming keeps your reading position, favorites and original file. Choose **View and sort → Sort by → Default** for import order on the full shelf. The Reading filter puts your most recently opened books first by default. Android shows the embedded cover of an EPUB or FB2, the first image of a CBZ or the first page of a PDF.
 
 </details>
 
@@ -81,11 +81,21 @@ Sync one device at a time. Let the first finish before syncing the next so one d
 </details>
 
 <details>
-<summary>Settings on Android and Windows</summary>
+<summary>See the 1.3.1 library, reader and sync settings</summary>
 
-<p>
-  <img src="docs/images/1.2.1/android-settings-dark.png" width="24%" alt="Android 1.2.1 settings in dark mode with Google Connect">
-  <img src="docs/images/1.2.1/windows-settings-light.png" width="70%" alt="Windows 1.2.1 settings in light mode">
+On Android, switch between covers and a list, adjust a page as you read, or choose where to sync.
+
+<p align="center">
+  <img src="docs/images/1.3.1/android-library.png" width="32%" alt="Android shelf with a floating shortcut to continue Cliff Paths at 16 percent">
+  <img src="docs/images/1.3.1/android-appearance.png" width="32%" alt="Android EPUB reader showing sepia paper, 21 point serif text and the page layout controls">
+  <img src="docs/images/1.3.1/android-storage.png" width="32%" alt="Android Sync and Storage screen in dark mode with no destinations selected">
+</p>
+
+On wider screens, the library puts a featured book next to your shelf. These screenshots show the library on Linux and Sync &amp; Storage on Windows.
+
+<p align="center">
+  <img src="docs/images/1.3.1/linux-library.png" width="49%" alt="Linux library showing the featured book, sync status and cover view">
+  <img src="docs/images/1.3.1/windows-storage.png" width="49%" alt="Windows Sync and Storage screen with Google Drive and Dropbox disconnected">
 </p>
 
 </details>
@@ -98,7 +108,7 @@ Ask a paired agent “What am I reading?” to get the title and your progress. 
 
 ## Build from source
 
-The Apple apps share Swift models and sync code. Android uses Kotlin and Jetpack Compose. Windows and Linux share a Kotlin/JVM desktop app. To build the 1.3 Android, Windows or Linux preview, start with the [tested revision](https://github.com/HaiGe120/CloudReader/tree/v1.3.1-unified-preview).
+The Apple apps share Swift models and sync code. Android uses Kotlin and Jetpack Compose. Windows and Linux share a Kotlin/JVM desktop app. To build the 1.3.1 Android, Windows or Linux preview, start with the [tested revision](https://github.com/HaiGe120/CloudReader/tree/v1.3.1-unified-preview).
 
 ### iOS and iPadOS
 
