@@ -2,17 +2,21 @@
 
 Native Kotlin and Jetpack Compose application. Android 12 (API 31) or newer.
 
-## Download the Android 1.2.8 preview
+## Download the Android 1.3.1 preview
 
-New readers start in scrolling mode. Saved page layouts still apply. Tap or click the progress line to show the reading controls over the page. Choose **Aa** to adjust the page layout and colors. Reflowable books also offer font and size controls.
+Open the progress strip, then choose **Aa**. Try Light, Sepia or Dark on the page. In a reflowable book you can also choose a font and adjust its size. Open **•••** for scrolling, one page, two pages, custom paper and text colors, or **Reset appearance**. Two pages fit on wide screens. Reset preserves your custom colors.
 
-[Download the APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.2.8-unified-preview/CloudReader-1.2.8-android-debug.apk) for Android 12 or newer. This build is version code 12. See the [release notes, SHA-256 checksums and third-party notices](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.8-unified-preview).
+Reading time is saved per book on this device. It pauses when you leave the reader or switch apps. In **Settings → Reading**, you can opt in to a quiet notification showing only the time.
 
-Choose **Rename** on Continue Reading or in a book’s shelf menu. Use the progress indicator to reveal the controls, jump to another point, or mark a favorite. EPUB now includes a contents list and preserves meaningful links while hiding empty page markers. In Ask AI, use History to find chats for the current book or switch to all conversations.
+[Download the APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/CloudReader-1.3.1-android-debug.apk) for Android 12 or newer. This debug-signed build is version code 15. See the [release notes, SHA-256 checksums and third-party notices](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview).
+
+Use **Find in Book** to search EPUB, TXT, FB2 and PDF files that contain text. **Back** returns to your starting point. Closing the search bar keeps the current match. To ask about an EPUB passage, select it and choose **Ask AI**.
+
+Choose **Rename** in a book’s shelf menu. Use the progress indicator to reveal the controls, jump to another point, or mark a favorite. EPUB now includes a contents list and preserves meaningful links while hiding empty page markers. In Ask AI, use History to find chats for the current book or switch to all conversations.
 
 Shelf covers come from each managed book file, so existing books need no re-import. EPUB and FB2 use embedded artwork, CBZ uses its first image and PDF uses its first page. Books without supported artwork keep the title card.
 
-The 1.2.8 APK uses the same preview certificate as 1.2.1 through 1.2.7 (SHA-1 `E3:F7:0B:33:F7:71:2E:FC:B3:75:5B:82:59:5F:BF:43:19:1E:11:9B`). The public 1.2.0 APK used a different certificate and cannot update in place. If you use 1.2.0, keep your installation and its library data.
+The 1.3.1 release APK uses the same preview certificate as the public 1.2.1 through 1.2.8 and 1.3.0 releases (SHA-1 `E3:F7:0B:33:F7:71:2E:FC:B3:75:5B:82:59:5F:BF:43:19:1E:11:9B`). The 1.2.0 preview and temporary GitHub Actions test APKs used different certificates. Keep those installations and their data if Android refuses the update.
 
 ## Agent access
 
@@ -20,7 +24,9 @@ The 1.2.8 APK uses the same preview certificate as 1.2.1 through 1.2.7 (SHA-1 `E
 
 ## Library layout
 
-Android starts with both panels hidden. Tap the panel icon beside **Library** to show or hide **Navigation bar** and **Continue Reading** independently. The library remembers your choices on this device. With the panels hidden, use the same menu to open Settings or resume your last book.
+Use **View and sort** beside **Library** to switch between covers and a list. Choose import order, title, author or last opened. Search by title or author and filter by Reading, Favorites or Finished. Your device remembers the layout and sorting choices.
+
+**Continue Reading** opens the latest unfinished book. It floats above the shelf on compact screens. Wide windows have a larger card beside the shelf. In **View and sort** you can hide this card or show the navigation bar. The gear opens **Settings** in either layout.
 
 ## Translate while reading
 
@@ -50,7 +56,7 @@ Replace the example serial with the selected device. The script checks that this
 
 ## Google Drive setup
 
-Normal users should only tap **Connect**, choose a Google account and approve Drive backup access. They do not need a client ID, client secret or Google Cloud project. Android uses native Google Play services authorization. The app maintainer must register the distributed package and signing certificate once. See [Google Drive connection and maintainer setup](../../docs/GOOGLE_DRIVE_SETUP.md).
+Go to **Settings → Sync & Storage**, tap **Connect** on Google Drive, choose an account and approve Drive backup access. No client ID, client secret or Google Cloud project is needed for the standard connection. Android uses native Google Play services authorization. The app maintainer must register the distributed package and signing certificate once. See [Google Drive connection and maintainer setup](../../docs/GOOGLE_DRIVE_SETUP.md).
 
 The 1.2.1 preview hides custom credentials under **Advanced Google settings (optional)** and pairs destination-card colors with the light/dark theme shared with Windows/Linux. Existing custom grants are preserved until the user explicitly chooses **Use standard Google connection**; that choice retains advanced credentials, invalidates only the old Google grant and requires fresh consent. Books and other provider connections are retained. The public 1.2.0 preview has the older credential-heavy layout. See the [1.2.1 release notes](../../docs/releases/1.2.1-google-connect-preview.md) for publication status and the [prior repair evidence](../../docs/engineering/evidence/GOOGLE-CONNECT-UI-01.md) for its earlier source/tests.
 

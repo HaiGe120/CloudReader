@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
@@ -142,9 +141,11 @@ class PublicationReaderActivity:FragmentActivity(){
         val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
         val pageStep = appearance.columns(screenWidth)
         val comic = publication.images.isNotEmpty()
+        var pageReady by remember { mutableStateOf(false) }
+        val readingTime = rememberReadingTime(app.readingTime.timer, record.id, pageReady)
         val progress = if (comic) imageIndex.toDouble() / maxOf(1, publication.images.lastIndex)
             else savedProgress
-        SideEffect { onStatus = { status = it }; onControls = { controls = !controls } }
+        SideEffect { onStatus = { status = it; pageReady = true }; onControls = { controls = !controls } }
         fun turn(direction: Int) {
             if (comic) requestedPage = (imageIndex + direction * pageStep).coerceIn(publication.images.indices)
             else web?.evaluateJavascript("reader.turn($direction)", null)
@@ -169,6 +170,7 @@ class PublicationReaderActivity:FragmentActivity(){
                                         session?.checkpoint(page.toDouble() / maxOf(1, publication.images.lastIndex), "comic:$page")
                                     }
                                 },
+                                onReady = { pageReady = true },
                                 onTap = { controls = !controls }, modifier = Modifier.fillMaxSize(),
                             )
                             LaunchedEffect(imageIndex, pageStep) {
@@ -236,15 +238,26 @@ class PublicationReaderActivity:FragmentActivity(){
                         BackHandler(enabled = find.active && !find.showing) { find.back() }
                         FindInBookDialog(find)
                     }
-                    if (find?.active == true) MatchBar(find)
+                    if (appearanceOpen) {
+                        BackHandler { appearanceOpen = false }
+                        AppearancePanel(appearance, { before, next ->
+                            val changes = next.changesFrom(before, "reader.publication.layout", publication = true)
+                            if (changes.isNotEmpty()) {
+                                appearance = next
+                                currentAppearance = next
+                                if (!comic) configure()
+                                app.saveReadingPreferences(changes)
+                            }
+                        }, showTypography = !comic) { appearanceOpen = false }
+                    } else if (find?.active == true) MatchBar(find)
                     else if (controls) {
                         ReaderHeader(record.title, favorite, { finish() }, { askAboutBook(record) },
                             { app.applicationScope.launch { app.library.bookmark(record) } },
                             { appearanceOpen = true }, { controls = false }, onFind = find?.let { it::open })
                     }
-                    Box(Modifier.align(Alignment.BottomCenter)) {
+                    if (!appearanceOpen) Box(Modifier.align(Alignment.BottomCenter)) {
                         if (!controls) {
-                            CompactReadingProgress(progress) { controls = true }
+                            CompactReadingProgress(progress, readingTime) { controls = true }
                         } else {
                             ReaderNavigation(
                                 progress, status, { turn(-1) }, { turn(1) },
@@ -260,10 +273,8 @@ class PublicationReaderActivity:FragmentActivity(){
                                 canNext = if (comic) imageIndex + pageStep < publication.images.size else turns.next,
                                 extra = if (!comic && publication.chapters.size > 1) {
                                     {
-                                        TextButton(onClick = { contentsOpen = true }) {
-                                            Text("Contents · ${publication.chapters[chapter].title}", color = ink,
-                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
+                                        ChapterControls(chapter, publication.chapters.size, publication.chapters[chapter].title,
+                                            { find?.dismiss(); navigate(it, 0.0) }) { contentsOpen = true }
                                     }
                                 } else null,
                             )
@@ -285,21 +296,6 @@ class PublicationReaderActivity:FragmentActivity(){
                 },
                 confirmButton = { TextButton(onClick = { contentsOpen = false }) { Text("Done") } },
             )
-            if (appearanceOpen) AppearanceDialog(appearance, { next ->
-                appearance = next
-                currentAppearance = next
-                configure()
-                lifecycleScope.launch {
-                    if (!comic) {
-                        app.preferences.set("reader.fontSize", next.fontSize.toString())
-                        app.preferences.set("reader.font", next.family.lowercase())
-                        app.preferences.set("reader.customForeground", next.customForeground)
-                    }
-                    app.preferences.set("reader.theme", next.theme.lowercase())
-                    app.preferences.set("reader.publication.layout", next.layout.name)
-                    app.preferences.set("reader.customBackground", next.customBackground)
-                }
-            }, showTypography = !comic) { appearanceOpen = false }
         }
     }
 

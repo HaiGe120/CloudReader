@@ -85,9 +85,13 @@ class LibraryViewModel(
 }
 
 @Composable
-fun LibraryScreen(app: CloudReaderApp, actions: LibraryScreenActions) {
+fun LibraryScreen(app: CloudReaderApp, actions: LibraryScreenActions,
+    searchRequest: Int = 0, onSearchHandled: () -> Unit = {}) {
     val model: LibraryViewModel = viewModel(factory = LibraryViewModel.factory(app))
     val state by model.state.collectAsStateWithLifecycle()
+    val last by androidx.compose.runtime.remember(app) {
+        app.preferences.observe("sync.lastSuccess", "")
+    }.collectAsStateWithLifecycle(initialValue = "")
     val status = when {
         state.syncOutcome?.failed?.isNotEmpty() == true -> "Sync needs attention"
         !state.syncOutcome?.successful.isNullOrEmpty() -> "Synced to ${state.syncOutcome!!.successful.size} destinations"
@@ -95,6 +99,9 @@ fun LibraryScreen(app: CloudReaderApp, actions: LibraryScreenActions) {
     }
     io.github.haige120.cloudreader.ui.LibraryContent(
         books = state.books, search = state.searchQuery, favoritesOnly = state.favoritesOnly,
+        elapsed = app.readingTime.timer::elapsed, searchRequest = searchRequest, onSearchHandled = onSearchHandled,
+        searchBackHandler = { close -> androidx.activity.compose.BackHandler(onBack = close) },
+        lastSync = last.toLongOrNull()?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) },
         syncStatus = status, onSearch = model::search, onFavorites = model::toggleFavorites,
         onImport = actions.onImport, onSync = actions.onSync, onOpen = actions.onOpen,
         cover = { book -> shelfArtwork(app, book) },

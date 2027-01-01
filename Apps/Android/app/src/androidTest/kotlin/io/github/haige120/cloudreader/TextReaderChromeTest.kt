@@ -130,7 +130,7 @@ class TextReaderChromeTest {
                             current.value = Triple(progress, at, height)
                             writes += current.value
                         },
-                        onSettingChanged = { _, _ -> }, onClose = {}, onAsk = {})
+                        onSettingsChanged = {}, onClose = {}, onAsk = {})
                 }
             }
         }
@@ -176,7 +176,7 @@ class TextReaderChromeTest {
                 TextReaderContent(bookId = "short", title = "Fixture", contents = text, progress = 0.0,
                     appearance = TextReaderAppearance(layout = "facing"),
                     onPosition = { _, _, _ -> throw AssertionError("Initial pagination moved the reader") },
-                    onSettingChanged = { _, _ -> }, onClose = {}, onAsk = {})
+                    onSettingsChanged = {}, onClose = {}, onAsk = {})
             }
         }
         compose.onNodeWithContentDescription("Show reading controls").performClick()
@@ -195,7 +195,7 @@ class TextReaderChromeTest {
                     bookId = "scroll-actions", title = "Fixture", contents = sample,
                     progress = progress.value, isFavorite = favorite.value,
                     onToggleFavorite = { favorite.value = !favorite.value },
-                    onSettingChanged = { _, _ -> }, onProgress = { value, _ -> progress.value = value },
+                    onSettingsChanged = {}, onProgress = { value, _ -> progress.value = value },
                     onClose = {}, onAsk = {},
                 )
             }
@@ -230,7 +230,7 @@ class TextReaderChromeTest {
         assertTrue(text.length - starts.last() < 80)
     }
 
-    @Test fun appearanceIsCollapsedAndBackClosesSheetBeforeBook() {
+    @Test fun appearanceIsCollapsedAndBackClosesOptionsBeforeBook() {
         val settings = mutableStateOf(TextReaderAppearance())
         val changes = mutableMapOf<String, String>()
         var closes = 0
@@ -239,7 +239,7 @@ class TextReaderChromeTest {
                 TextReaderContent(
                     bookId = "appearance-fixture", title = "Test book", contents = sample,
                     appearance = settings.value,
-                    onSettingChanged = { key, value ->
+                    onSettingsChanged = { updates -> updates.forEach { (key, value) ->
                         changes[key] = value
                         settings.value = when (key) {
                             "reader.theme" -> settings.value.copy(theme = value)
@@ -248,26 +248,28 @@ class TextReaderChromeTest {
                             "reader.layout" -> settings.value.copy(layout = value)
                             else -> settings.value
                         }
-                    },
+                    } },
                     onProgress = { _, _ -> }, onClose = { closes++ }, onAsk = {},
                 )
             }
         }
         compose.onNodeWithContentDescription("Show reading controls").performClick()
-        compose.onNodeWithText("Page color").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More appearance options").assertDoesNotExist()
         compose.onNodeWithText("Serif").assertDoesNotExist()
         compose.onNodeWithContentDescription("Reading appearance").performClick()
-        compose.onNodeWithText("Page color").assertIsDisplayed()
-        compose.onNodeWithText("Dark").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("More appearance options").assertIsDisplayed()
+        compose.onNodeWithText("One page").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Dark").performClick()
+        compose.onNodeWithContentDescription("Font").performClick()
         compose.onNodeWithText("Mono").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Larger text").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Increase text size").performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals("dark", changes["reader.theme"])
             assertEquals("mono", changes["reader.font"])
             assertEquals("21", changes["reader.fontSize"])
         }
         pressBack()
-        compose.onNodeWithText("Page color").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More appearance options").assertDoesNotExist()
         compose.runOnIdle { assertEquals(0, closes) }
         compose.onNodeWithContentDescription("Close book").assertIsDisplayed()
         pressBack()
@@ -281,7 +283,7 @@ class TextReaderChromeTest {
             MaterialTheme {
                 TextReaderContent(
                     bookId = "scroll-fixture", title = "Test book", contents = sample,
-                    onSettingChanged = { _, _ -> }, onProgress = { _, offset -> lastOffset = offset },
+                    onSettingsChanged = {}, onProgress = { _, offset -> lastOffset = offset },
                     onClose = {}, onAsk = { asked = it },
                 )
             }
@@ -317,7 +319,7 @@ class TextReaderChromeTest {
                     bookId = "pages-fixture", title = "Test book", contents = sample,
                     appearance = TextReaderAppearance(layout = "facing"),
                     facingOffset = facingOffset.value,
-                    onSettingChanged = { _, _ -> }, onProgress = { _, offset -> lastOffset = offset; facingOffset.value = offset },
+                    onSettingsChanged = {}, onProgress = { _, offset -> lastOffset = offset; facingOffset.value = offset },
                     onClose = {}, onAsk = {},
                 )
             }

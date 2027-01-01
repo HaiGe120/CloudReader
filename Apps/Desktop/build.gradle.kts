@@ -91,6 +91,7 @@ tasks.processResources {
     from(googleDefaultsDir)
     from("../Android/app/src/main/assets/CloudReader_Field_Guide.txt")
     from("../../THIRD_PARTY_NOTICES.md")
+    from("../../release.properties")
 }
 
 compose.desktop {

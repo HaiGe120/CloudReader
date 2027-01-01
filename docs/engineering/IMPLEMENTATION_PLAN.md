@@ -2,6 +2,12 @@
 
 Prepared 2026-10-20. Foundations and the shared v1 contract are complete. A01/A02/A03, A04.a/A04.b, A05, S01/S01.c/S02/S03, K01/K02/K03/K04/K05/K06.a/K06.library/K06.settings/K06.assistant, K07.session, and K10.context have passed their documented local gates. Current checks pass: CloudReaderCore 26 tests, iOS 89, macOS 2, Android 51 unit tests plus lint/debug build, and 15 connected Android instrumentation tests. Live provider sync, two-device conflict behavior, interactive import UI, and reader lifecycle behavior on devices remain unverified. **Next: continue bounded Apple service extraction (A06/A07/A08) and Android reader/import/adaptive parity (K07 device checks/K08/K09/K10 end-to-end), split into small owned-path tasks.** Read [architecture](ARCHITECTURE.md) for boundaries and [agent workflow](AGENT_WORKFLOW.md) for handoffs and check definitions.
 
+## Android, Windows and Linux reader update for 1.3.1
+
+The current iOS library, appearance controls, active reading time and Sync & Storage are the reference for this release. Work is confined to the Kotlin presentation and timer, shared Compose UI, Android and desktop hosts and tests, versioning, notices and release documentation. Keep the v1 contract, existing credentials, reader locators and saved layouts intact.
+
+Acceptance covers compact and wide layouts, restoring a favorite and exact reading position during an APK upgrade, pause and resume, in-page appearance and reset, isolated sync settings, tests on both packaged desktop runtimes, coordinated builds, and verification of the three public downloads.
+
 ## Milestones and order
 
 | Milestone | Deliverable | Exit condition |

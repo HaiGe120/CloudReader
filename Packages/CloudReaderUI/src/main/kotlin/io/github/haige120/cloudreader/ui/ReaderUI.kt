@@ -6,9 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,7 +26,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.haige120.cloudreader.core.application.*
-import kotlin.math.roundToInt
 
 private val accent: Color
     @Composable get() = if (MaterialTheme.colorScheme.surface.luminance() < .179f) Color(0xFF9ED6BF) else Color(0xFF2E6352)
@@ -75,9 +72,11 @@ private fun ReaderButton(symbol: Symbol, label: String, click: () -> Unit, enabl
                     }
                     Symbol.BOOKMARK, Symbol.SAVED -> {
                         val path = Path().apply {
-                            moveTo(5.5f, 21f); lineTo(5.5f, 5f); quadraticTo(5.5f, 3f, 7.5f, 3f)
-                            lineTo(16.5f, 3f); quadraticTo(18.5f, 3f, 18.5f, 5f)
-                            lineTo(18.5f, 21f); lineTo(12f, 16.5f); close()
+                            moveTo(12f, 21f)
+                            lineTo(3.5f, 12f)
+                            cubicTo(-1f, 6f, 6f, 0f, 12f, 6f)
+                            cubicTo(18f, 0f, 25f, 6f, 20.5f, 12f)
+                            close()
                         }
                         if (symbol == Symbol.SAVED) drawPath(path, color)
                         drawPath(path, color, style = stroke)
@@ -135,7 +134,7 @@ fun ReaderHeader(
 
 /** The host always reserves 24 dp. Revealing the overlay must not repaginate the book. */
 @Composable
-fun CompactReadingProgress(progress: Double, onShow: () -> Unit) {
+fun CompactReadingProgress(progress: Double, readingTime: ReadingTimer.Session? = null, onShow: () -> Unit) {
     val value = fraction(progress)
     val ink = MaterialTheme.colorScheme.onSurface
     val tint = accent
@@ -144,6 +143,7 @@ fun CompactReadingProgress(progress: Double, onShow: () -> Unit) {
         contentAlignment = Alignment.Center) {
         Row(Modifier.padding(horizontal = 22.dp).widthIn(max = 360.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (readingTime != null) ReadingTimeLabel(readingTime, ink)
             Canvas(Modifier.weight(1f).height(4.dp)) {
                 val y = size.height / 2
                 drawLine(ink.copy(alpha = .16f), Offset(0f, y), Offset(size.width, y), size.height, StrokeCap.Round)
@@ -155,7 +155,29 @@ fun CompactReadingProgress(progress: Double, onShow: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReadingTimeLabel(session: ReadingTimer.Session, ink: Color) {
+    val label by produceState(ReadingTimer.formatted(session.elapsed()), session) {
+        while (true) {
+            val elapsed = session.elapsed()
+            value = ReadingTimer.formatted(elapsed)
+            kotlinx.coroutines.delay(1000 - elapsed % 1000)
+        }
+    }
+    Row(Modifier.clearAndSetSemantics {
+        contentDescription = "Reading time"
+        stateDescription = label
+    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Canvas(Modifier.size(12.dp)) {
+            val stroke = 1.2.dp.toPx()
+            drawCircle(ink, size.width / 2 - stroke / 2, style = Stroke(stroke))
+            drawLine(ink, center, center.copy(y = size.height * .23f), stroke, StrokeCap.Round)
+            drawLine(ink, center, Offset(size.width * .69f, size.height * .62f), stroke, StrokeCap.Round)
+        }
+        Text(label, color = ink, fontSize = 11.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+    }
+}
+
 @Composable
 fun ReaderNavigation(
     progress: Double, status: String, onPrevious: () -> Unit, onNext: () -> Unit, onSeek: (Double) -> Unit,
@@ -163,7 +185,6 @@ fun ReaderNavigation(
 ) {
     var scrubbing by remember { mutableStateOf<Float?>(null) }
     val value = scrubbing ?: fraction(progress).toFloat()
-    val tint = accent
     ReadingPanel(580, 26) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
             if (extra != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -173,77 +194,52 @@ fun ReaderNavigation(
                 Text(if (scrubbing == null && status.isNotBlank()) status else readingPercentage(scrubbing?.toDouble() ?: progress),
                     Modifier.widthIn(max = 115.dp).padding(end = 8.dp), style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Slider(value = value, onValueChange = { scrubbing = it },
-                    onValueChangeFinished = { scrubbing?.let { onSeek(it.toDouble()) }; scrubbing = null },
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "Reading progress" },
-                    thumb = {
-                        Surface(modifier = Modifier.size(width = 30.dp, height = 22.dp), shape = RoundedCornerShape(50),
-                            color = Color.White, border = BorderStroke(1.dp, Color.Black.copy(alpha = .08f)), shadowElevation = 3.dp) {}
-                    },
-                    track = {
-                        val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = .14f)
-                        Canvas(Modifier.fillMaxWidth().height(5.dp)) {
-                            val y = size.height / 2
-                            drawLine(inactive, Offset(0f, y), Offset(size.width, y), size.height, StrokeCap.Round)
-                            if (value > 0) drawLine(tint, Offset(0f, y), Offset(size.width * value, y), size.height, StrokeCap.Round)
-                        }
-                    })
+                ReadingSlider(value, { scrubbing = it }, Modifier.weight(1f).semantics { contentDescription = "Reading progress" },
+                    onFinish = { scrubbing?.let { onSeek(it.toDouble()) }; scrubbing = null })
                 ReaderButton(Symbol.NEXT, "Next page", onNext, canNext)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> ReadingOptions(label: String, choices: List<T>, selected: T, title: (T) -> String, onChoose: (T) -> Unit) {
-    Text(label, style = MaterialTheme.typography.titleSmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        choices.forEach { choice ->
-            FilterChip(selected = choice == selected, onClick = { onChoose(choice) },
-                label = { Text(title(choice)) }, shape = RoundedCornerShape(50))
-        }
-    }
+internal fun ReadingSlider(
+    value: Float, onChange: (Float) -> Unit, modifier: Modifier, range: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0, onFinish: (() -> Unit)? = null,
+) {
+    val tint = accent
+    val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+    Slider(value = value, onValueChange = onChange, valueRange = range, steps = steps,
+        onValueChangeFinished = onFinish, modifier = modifier,
+        thumb = {
+            Surface(modifier = Modifier.size(width = if (steps > 0) 24.dp else 30.dp, height = 22.dp),
+                shape = RoundedCornerShape(50), color = Color.White,
+                border = BorderStroke(1.dp, Color.Black.copy(alpha = .08f)), shadowElevation = 3.dp) {}
+        },
+        track = {
+            val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = .14f)
+            Canvas(Modifier.fillMaxWidth().height(if (steps > 0) 16.dp else 5.dp)) {
+                val y = size.height / 2
+                val thickness = 5.dp.toPx()
+                drawLine(inactive, Offset(0f, y), Offset(size.width, y), thickness, StrokeCap.Round)
+                if (fraction > 0) drawLine(tint, Offset(0f, y), Offset(size.width * fraction, y), thickness, StrokeCap.Round)
+                if (steps > 0) {
+                    val spacing = size.width / (steps + 1)
+                    val stride = if (spacing < 8.dp.toPx()) 2 else 1
+                    for (tick in stride..steps step stride) drawCircle(inactive, 1.dp.toPx(), Offset(tick * spacing, y + 7.dp.toPx()))
+                }
+            }
+        })
 }
 
 @Composable
-fun AppearanceDialog(value: ReadingAppearance, onChange: (ReadingAppearance) -> Unit, showTypography: Boolean = true,
-    onDismiss: () -> Unit) {
-    var background by remember { mutableStateOf(value.customBackground) }
-    var foreground by remember { mutableStateOf(value.customForeground) }
-    val hex = remember { Regex("#[0-9a-fA-F]{6}") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Reading appearance") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReadingOptions("Page layout", ReaderLayout.entries, value.layout, { layout ->
-                when (layout) {
-                    ReaderLayout.SCROLL -> "Scrolling"
-                    ReaderLayout.PAGE -> "One page"
-                    ReaderLayout.SPREAD -> "Two pages"
-                }
-            }) { onChange(value.copy(layout = it)) }
-            if (value.layout == ReaderLayout.SPREAD) {
-                Text("Two pages appear on wide screens. Narrow screens show one page.", style = MaterialTheme.typography.bodySmall)
-            }
-            ReadingOptions("Page color", listOf("System", "Light", "Sepia", "Dark", "Custom"),
-                value.theme, { it }) { onChange(value.copy(theme = it)) }
-            if (value.theme == "Custom") {
-                OutlinedTextField(background, {
-                    background = it
-                    if (hex.matches(it)) onChange(value.copy(customBackground = it))
-                }, singleLine = true, isError = !hex.matches(background), label = { Text("Page color (#RRGGBB)") })
-                if (showTypography) OutlinedTextField(foreground, {
-                    foreground = it
-                    if (hex.matches(it)) onChange(value.copy(customForeground = it))
-                }, singleLine = true, isError = !hex.matches(foreground), label = { Text("Text color (#RRGGBB)") })
-            }
-            if (showTypography) {
-                ReadingOptions("Typography", listOf("Serif", "Sans", "Mono"), value.family, { it }) {
-                    onChange(value.copy(family = it))
-                }
-                Text("Text size · ${value.fontSize} pt", style = MaterialTheme.typography.titleSmall)
-                Slider(value.fontSize.toFloat(), { onChange(value.copy(fontSize = it.roundToInt()).validated()) },
-                    valueRange = 14f..38f, modifier = Modifier.semantics { contentDescription = "Text size" })
-            }
-        }
-    }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })
+fun RowScope.ChapterControls(chapter: Int, count: Int, title: String, open: (Int) -> Unit, showChapters: () -> Unit) {
+    IconButton(onClick = { open(chapter - 1) }, enabled = chapter > 0,
+        modifier = Modifier.semantics { contentDescription = "Previous chapter" }) { Text("«") }
+    TextButton(onClick = showChapters, modifier = Modifier.weight(1f).semantics { contentDescription = "Contents" }) {
+        Text("${chapter + 1}/$count · $title", maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+    }
+    IconButton(onClick = { open(chapter + 1) }, enabled = chapter + 1 < count,
+        modifier = Modifier.semantics { contentDescription = "Next chapter" }) { Text("»") }
 }

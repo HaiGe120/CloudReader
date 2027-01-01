@@ -16,6 +16,21 @@ class PresentationTest {
         assertTrue(nextBookRevision(400.0, 300.0) > 400.0)
     }
 
+    @Test fun sortingRespectsSearchAndUsesRecoveredAuthorsAndNaturalNumbers() {
+        val part10 = book("a", 20.0).copy(title = "Part 10", addedAt = 3.0, author = "Zoë")
+        val part2 = book("b").copy(title = "part 2", addedAt = 2.0)
+        val untitled = book("c", 45.0).copy(title = "Other", progress = 1.0)
+        val state = LibraryPresentation(listOf(untitled, part2, part10),
+            details = mapOf("b" to ShelfDetails("Alice", null)))
+        assertEquals(listOf(part10, part2, untitled), state.visible)
+        assertEquals(listOf(part2, part10), state.copy(query = "part", order = ShelfOrder.TITLE).visible)
+        assertEquals(listOf(part2, part10, untitled), state.copy(order = ShelfOrder.AUTHOR).visible)
+        assertEquals(listOf(untitled, part10, part2), state.copy(order = ShelfOrder.RECENT).visible)
+        assertEquals(part10, state.copy(filter = ShelfFilter.FINISHED).continuing)
+        assertNull(state.copy(books = listOf(untitled, part2)).continuing)
+        assertEquals(ShelfOrder.DEFAULT, ShelfOrder.fromPreference("unknown"))
+    }
+
     @Test fun historyScopesByBookAndSharingHonorsTheCurrentDraftAndConsent() {
         val chat = io.github.haige120.cloudreader.core.model.ChatRecord("1", "Question", listOf(
             io.github.haige120.cloudreader.core.model.ChatMessage("m1", "user", "old question", 1.0),

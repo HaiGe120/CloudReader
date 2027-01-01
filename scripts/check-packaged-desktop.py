@@ -58,10 +58,10 @@ elif python or smoke:
 else:
     subprocess.run(launcher, check=True, timeout=150)
 proof = json.loads((output / "runtime-check.json").read_text())
-if not all(proof.get(k) is True for k in ("pdfRender", "webkitLoad", "webkitPageTurn", "sharedLibraryUI", "lightSettingsUI", "darkSettingsUI", "isolatedLibrary")):
+if not all(proof.get(k) is True for k in ("pdfRender", "webkitLoad", "webkitPageTurn", "sharedLibraryUI", "readingControls", "lightSettingsUI", "darkSettingsUI", "isolatedLibrary")):
     raise SystemExit("Packaged runtime verification failed")
 if python and proof.get("agentControl") is not True:
     raise SystemExit("Packaged MCP verification failed")
 if os.environ.get("CLOUDREADER_REQUIRE_GOOGLE_DEFAULTS") == "1" and proof.get("googleDefaultsConfigured") is not True:
     raise SystemExit("The official desktop build is missing its Google configuration")
-print("Bundled runtime: library and light/dark settings accessible; PDF rendered; WebKit loaded and turned a page in an isolated library.")
+print("Bundled runtime: library, reader controls, light and dark settings, PDF rendering and WebKit page turns passed in an isolated library.")

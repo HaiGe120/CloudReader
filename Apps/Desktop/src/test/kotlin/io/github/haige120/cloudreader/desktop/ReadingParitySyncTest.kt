@@ -81,12 +81,19 @@ class ReadingParitySyncTest {
     @Test fun renamedFavoriteKeepsRemoteProgressAfterFailedPublishRestartAndSecondDestination() = runBlocking {
         val (repo, book) = fixture()
         val initial = repo.manifest()
+        // The remote turn must be later than the initial position and earlier than
+        // the published rename. With millisecond clocks both could be nextUp(initial).
+        val base = book.modifiedAt - 100.0
+        repo.installManifest(initial.copy(books = initial.books.map {
+            it.copy(book = it.book.copy(modifiedAt = base))
+        }), emptyMap())
         val store = Store()
         store.publish(initial.copy(books = initial.books.map {
-            it.copy(book = it.book.copy(progress = .72, modifiedAt = Math.nextUp(book.modifiedAt)))
+            it.copy(book = it.book.copy(progress = .72, modifiedAt = base + 1))
         }))
         val other = Store()
         repo.rename(book.id, "My copy")
+        assertTrue(repo.books().single().modifiedAt > base + 1)
         repo.sync(other, "second")
         repo.setFavorite(book.id, true)
         store.fail = true

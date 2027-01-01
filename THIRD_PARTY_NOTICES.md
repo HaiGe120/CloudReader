@@ -40,16 +40,15 @@ include this notice file alongside the application resources.
 
 Test-only Kindle and RAR fixtures have separate provenance and retained license texts in `Apps/iOS/CloudReaderTests/KindleFixtures/` and `CBRFixtures/`. The libmobi HUFF/CDIC sample is covered by its retained LGPL-3.0-or-later notice; it is not an app resource or decoder dependency.
 
+## Android and Windows additions in 1.3.0
+
+- Android uses [PDFBox-Android 2.0.27.0](https://github.com/TomRoush/PdfBox-Android) for PDF metadata and text extraction on older devices. The APK includes the Apache License 2.0 and the PDFBox, font and related notices in `assets/PDFBox-NOTICES.txt`. A copy is in the notices archive.
+- Windows uses [Java Native Access 5.17.0](https://github.com/java-native-access/jna/tree/5.17.0) to check file identity. The archive includes JNA’s license declaration, Apache 2.0 and LGPL 2.1 texts and Maven metadata. The Linux package excludes JNA.
+
 ## Binary distribution companion
 
-The `v1.2.0-unified-preview` release includes
-`CloudReader-1.2.0-third-party-notices.zip`, containing retained notices from the
-actual APK/desktop dependencies, Maven license metadata, runtime legal files and
-upstream attributions. The all-app bundle includes that companion; keep it with
-individual-package redistributions. Matching Java/OpenJFX source archives are
-separate assets in the same release. The project's MIT license applies to
-CloudReader's original code, not all bundled dependencies or platform SDKs.
+Keep `CloudReader-1.3.1-third-party-notices.zip` with redistributed packages. It includes dependency notices, attribution, runtime inventories and Maven license metadata. Matching [Java and OpenJFX sources](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview) are separate release assets. CloudReader’s MIT license applies to its original code. The dependencies and SDKs retain their own licenses.
 
 Android uses AndroidX Credential Manager (Apache License 2.0) for user-initiated AI profile transfer and Google ML Kit for optional on-device generation. [ML Kit GenAI terms](https://developers.google.com/ml-kit/genai-terms).
 
-The Android 1.2.8 preview uses Google ML Kit [on-device translation](https://developers.google.com/ml-kit/language/translation/android) 17.0.3 and [bundled text recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) 16.0.1. The [translation usage guidelines](https://developers.google.com/ml-kit/language/translation/translation-terms) apply. Google provides the [translation attribution artwork](https://cloud.google.com/translate/attribution). The accompanying CloudReader-1.2.8-third-party-notices.zip includes the additional dependency notices.
+The Android 1.3.1 preview uses Google ML Kit [on-device translation](https://developers.google.com/ml-kit/language/translation/android) 17.0.3 and [bundled text recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) 16.0.1. The [translation usage guidelines](https://developers.google.com/ml-kit/language/translation/translation-terms) apply. Google provides the [translation attribution artwork](https://cloud.google.com/translate/attribution). The accompanying CloudReader-1.3.1-third-party-notices.zip includes the additional dependency notices.

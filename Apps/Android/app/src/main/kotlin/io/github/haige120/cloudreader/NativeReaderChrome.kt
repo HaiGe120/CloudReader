@@ -152,11 +152,39 @@ internal class NativeReaderChrome(
             canvas.drawRoundRect(0f, 0f, width * fraction.toFloat(), height.toFloat(), radius, radius, paint)
         }
     }
+    private var readingObserver: ReadingTimeObserver? = null
+    private val timeLabel = TextView(activity).apply {
+        textSize = 11f
+        typeface = Typeface.MONOSPACE
+        setSingleLine()
+        visibility = View.GONE
+        contentDescription = "Reading time"
+    }
+
+    fun readingReady(book: String) {
+        if (readingObserver != null) return
+        val owner = activity as? LifecycleOwner ?: return
+        val app = activity.application as? CloudReaderApp ?: return
+        readingObserver = ReadingTimeObserver(owner, root, app.readingTime.timer.Session(book)) { elapsed ->
+            val label = io.github.haige120.cloudreader.core.application.ReadingTimer.formatted(elapsed)
+            timeLabel.text = "◷  $label"
+            timeLabel.stateDescription = label
+            timeLabel.visibility = View.VISIBLE
+        }
+    }
+
+    fun stopReading() {
+        readingObserver?.close()
+        readingObserver = null
+        timeLabel.visibility = View.GONE
+    }
+
     private val restore = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
         isFocusable = true
         contentDescription = "Show reading controls"
         setOnClickListener { setControlsVisible(true) }
+        addView(timeLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(10) })
         addView(track, LinearLayout.LayoutParams(0, dp(3), 1f))
         addView(compactLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
     }
@@ -346,6 +374,7 @@ internal class NativeReaderChrome(
     }
 
     fun handleFind(event: KeyEvent): Boolean {
+        if (appearanceVisible) return false
         val state = finder ?: return false
         if (!event.isFindCommand()) return false
         state.open()
@@ -389,7 +418,7 @@ internal class NativeReaderChrome(
             panel.elevation = dp(4).toFloat()
         }
         listOf(title, back, collapse, findAction, selectionAction, favoriteAction, appearanceAction, contents,
-            previous, next, previousChapter, nextChapter, translateAction, compactLabel).forEach { it.setTextColor(ink) }
+            previous, next, previousChapter, nextChapter, translateAction, compactLabel, timeLabel).forEach { it.setTextColor(ink) }
         seek.progressTintList = ColorStateList.valueOf(accent)
         seek.thumbTintList = ColorStateList.valueOf(accent)
         seek.progressBackgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 48))
@@ -411,14 +440,27 @@ internal class NativeReaderChrome(
         headerShade.visibility = toolbar.visibility
     }
 
+    private var appearanceVisible = false
+
+    fun setAppearanceVisible(open: Boolean, restoreControls: Boolean = false) {
+        appearanceVisible = open
+        content.importantForAccessibility = if (open) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        setControlsVisible(restoreControls)
+    }
+
     fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
         updateHeader(finder?.active == true)
         updateNavigationVisibility()
-        restore.visibility = if (showRestoreControl && !visible) View.VISIBLE else View.GONE
+        restore.visibility = if (showRestoreControl && !visible && !appearanceVisible) View.VISIBLE else View.GONE
         val controller = WindowCompat.getInsetsController(activity.window, root)
         controller.show(WindowInsetsCompat.Type.systemBars())
         controlsAccessibilityAction?.let { ViewCompat.removeAccessibilityAction(root, it) }
+        if (appearanceVisible) {
+            controlsAccessibilityAction = null
+            return
+        }
         controlsAccessibilityAction = ViewCompat.addAccessibilityAction(
             root,
             if (visible) "Hide reading controls" else "Show reading controls",
@@ -476,6 +518,7 @@ internal class NativeReaderChrome(
     }
 
     fun showError(message: String) {
+        stopReading()
         finishOpening()
         content.addView(TextView(activity).apply {
             text = message
@@ -489,7 +532,7 @@ internal class NativeReaderChrome(
 
     /** Overlay controls and system insets must never count as publication taps. */
     fun containsContentPoint(rawX: Float, rawY: Float): Boolean =
-        content.containsScreenPoint(rawX, rawY) &&
+        !appearanceVisible && content.containsScreenPoint(rawX, rawY) &&
             matchView?.containsScreenPoint(rawX, rawY) != true &&
             !toolbar.containsScreenPoint(rawX, rawY) && !navigation.containsScreenPoint(rawX, rawY)
 
@@ -542,7 +585,7 @@ internal class NativeReaderChrome(
         private const val RIGHT = "M8.5 4L16.5 12L8.5 20"
         private const val DOWN = "M5 9L12 16L19 9"
         private const val FIND = "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21"
-        private const val BOOKMARK = "M5 21V5Q5 3 7 3H17Q19 3 19 5V21L12 16Z"
+        private const val BOOKMARK = "M12 21L3.5 12C-1 6 6 0 12 6C18 0 25 6 20.5 12Z"
         private const val SPARKLES = "M10 5C9 11 8 12 2 13C8 14 9 15 10 21C11 15 12 14 18 13C12 12 11 11 10 5Z M19 2V8 M16 5H22"
     }
 }

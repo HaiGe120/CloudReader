@@ -36,6 +36,16 @@ class CloudReaderPreferences(private val context: Context) {
         it[stringPreferencesKey(key)] ?: default
     }
 
+    fun observe(keys: Set<String>): Flow<Map<String, String>> = context.settingsDataStore.data.map { values ->
+        keys.mapNotNull { key -> values[stringPreferencesKey(key)]?.let { key to it } }.toMap()
+    }
+
+    suspend fun set(updates: Map<String, String>) {
+        if (updates.isNotEmpty()) context.settingsDataStore.edit { values ->
+            updates.forEach { (key, value) -> values[stringPreferencesKey(key)] = value }
+        }
+    }
+
     suspend fun set(key: String, value: String?) {
         val preference = stringPreferencesKey(key)
         context.settingsDataStore.edit { values -> if (value == null) values.remove(preference) else values[preference] = value }

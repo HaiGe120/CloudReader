@@ -48,7 +48,7 @@ class PdfReaderActivity : FragmentActivity() {
     private var visiblePage = 0
     private var totalPages = 0
     private var appearance = EpubReaderAppearance()
-    private var appearanceDialog: android.app.Dialog? = null
+    private var appearanceDialog: NativeAppearancePanel? = null
     private var appTheme: String? = null
     private var documentView: PdfView? = null
     private var wordLookup: PdfWordLookup? = null
@@ -92,16 +92,17 @@ class PdfReaderActivity : FragmentActivity() {
             applyAppearance()
             chrome.setAppearanceAction {
                 appearanceDialog?.dismiss()
-                appearanceDialog = showEpubAppearanceDialog(this@PdfReaderActivity, appearance, systemDark(), showTypography = false) { key, value ->
-                    appearance = appearance.updated(key, value)
+                appearanceDialog = NativeAppearancePanel(chrome, appearance, systemDark(), pdf = true) { next, changes ->
+                    appearance = next
                     applyAppearance()
-                    lifecycleScope.launch {
-                        prefs.set(if (key == EpubReaderAppearance.LAYOUT_KEY) PDF_LAYOUT_KEY else key, value)
-                    }
+                    (application as CloudReaderApp).saveReadingPreferences(changes.mapKeys { (key, _) ->
+                        if (key == EpubReaderAppearance.LAYOUT_KEY) PDF_LAYOUT_KEY else key
+                    })
                 }
             }
             chrome.bindFavorite(application as CloudReaderApp, resolved)
             book = resolved
+            if (totalPages > 0 && !invalidated) chrome.readingReady(book.id)
             committed = book.progress
             readerSession = (application as CloudReaderApp).sessions.create(book)
             onSelection(null)
@@ -241,6 +242,7 @@ class PdfReaderActivity : FragmentActivity() {
         wordLookup = null
         discardSearch()
         documentView = null
+        chrome.stopReading()
         totalPages = 0
         onSelection(null)
     }
@@ -304,6 +306,7 @@ class PdfReaderActivity : FragmentActivity() {
             if (fingerScrolling && visiblePage != range.first) checkpoint(range.first, range.progress)
             visiblePage = range.first
             totalPages = range.count
+            if (::book.isInitialized && !invalidated) chrome.readingReady(book.id)
             val description = if (range.first == range.last) "Page ${range.first + 1}" else "Pages ${range.first + 1} to ${range.last + 1}"
             chrome.setProgress(range.label, "$description of ${range.count}")
             chrome.setNavigation(range.progress, range.first > 0, range.last + 1 < range.count, ::turnPage) {

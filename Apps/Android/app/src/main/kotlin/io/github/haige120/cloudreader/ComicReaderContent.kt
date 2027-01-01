@@ -39,7 +39,7 @@ import kotlin.math.abs
 internal fun ComicReaderContent(
     images: List<File>, appearance: ReadingAppearance, widthDp: Int,
     initialPage: Int, requestedPage: Int?, onRequestHandled: () -> Unit,
-    onPage: (Int) -> Unit, onTap: () -> Unit, modifier: Modifier = Modifier,
+    onPage: (Int) -> Unit, onTap: () -> Unit, modifier: Modifier = Modifier, onReady: () -> Unit = {},
 ) {
     val report by rememberUpdatedState(onPage)
     val columns = appearance.columns(widthDp)
@@ -57,7 +57,7 @@ internal fun ComicReaderContent(
                 requestedPage?.let { list.scrollToItem(it); onRequestHandled() }
             }
             LazyColumn(modifier, state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(images.size) { index -> ComicImage(images[index], index, onTap, Modifier.fillParentMaxSize()) }
+                items(images.size) { index -> ComicImage(images[index], index, onTap, Modifier.fillParentMaxSize(), onReady) }
             }
         } else {
             val pager = rememberPagerState(initialPage = initialPage / columns) { (images.size + columns - 1) / columns }
@@ -69,7 +69,7 @@ internal fun ComicReaderContent(
                 val pages = comicSpread(spread * columns, images.size, appearance, widthDp)
                 Row(Modifier.fillMaxSize()) {
                     pages.forEach { index ->
-                        ComicImage(images[index], index, onTap, Modifier.weight(1f).fillMaxHeight())
+                        ComicImage(images[index], index, onTap, Modifier.weight(1f).fillMaxHeight(), onReady)
                     }
                     if (columns == 2 && pages.size == 1) Spacer(Modifier.weight(1f))
                 }
@@ -87,7 +87,7 @@ internal fun comicSampleSize(width: Int, height: Int): Int {
 }
 
 @Composable
-private fun ComicImage(file: File, index: Int, onTap: () -> Unit, modifier: Modifier) {
+private fun ComicImage(file: File, index: Int, onTap: () -> Unit, modifier: Modifier, onReady: () -> Unit) {
     var retry by remember(file) { mutableIntStateOf(0) }
     val image by produceState<Result<android.graphics.Bitmap>?>(null, file, retry) {
         value = null
@@ -100,6 +100,7 @@ private fun ComicImage(file: File, index: Int, onTap: () -> Unit, modifier: Modi
             }
         }
     }
+    LaunchedEffect(image) { if (image?.isSuccess == true) onReady() }
     var scale by remember(file) { mutableFloatStateOf(1f) }
     var pan by remember(file) { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }

@@ -33,9 +33,10 @@ internal class EpubReaderHost(
     private val activity: AppCompatActivity,
     private val chrome: NativeReaderChrome,
     private val containerId: Int,
-    private val onSettingChanged: suspend (String, String) -> Unit,
+    private val onSettingsChanged: suspend (Map<String, String>) -> Unit,
     private val onSelectedText: (String) -> Unit = {},
     private val appAppearance: String = "system",
+    private val onReady: () -> Unit = {},
     onHighlight: (String, android.graphics.Rect?) -> Unit = { text, anchor ->
         WordTranslation.selectionChanged(activity, text, anchor)
     },
@@ -48,7 +49,7 @@ internal class EpubReaderHost(
         private set
     private var locatorJob: Job? = null
     private var contentsDialog: Dialog? = null
-    private var appearanceDialog: Dialog? = null
+    private var appearanceDialog: NativeAppearancePanel? = null
     private val settingsMutex = Mutex()
     private var closed = false
     private val selection = WebSelectionObserver(activity, { navigator?.publicationView }, onHighlight)
@@ -62,7 +63,7 @@ internal class EpubReaderHost(
             initialPreferences = appearance.toReadiumPreferences(systemDark(), wideScreen()),
             paginationListener = object : EpubNavigatorFragment.PaginationListener {
                 override fun onPageLoaded() {
-                    activity.runOnUiThread { chrome.finishOpening() }
+                    activity.runOnUiThread { if (!closed) { chrome.finishOpening(); onReady() } }
                     normalizeChapter(publication)
                 }
             },
@@ -213,13 +214,13 @@ internal class EpubReaderHost(
     private fun showAppearance() {
         if (closed || activity.isFinishing || activity.isDestroyed) return
         appearanceDialog?.dismiss()
-        appearanceDialog = showEpubAppearanceDialog(activity, appearance, systemDark()) { key, value ->
+        appearanceDialog = NativeAppearancePanel(chrome, appearance, systemDark()) { next, changes ->
             activity.lifecycleScope.launch {
                 settingsMutex.withLock {
                     if (closed) return@withLock
                     try {
-                        onSettingChanged(key, value)
-                        applyAppearance(appearance.updated(key, value))
+                        onSettingsChanged(changes)
+                        applyAppearance(next)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

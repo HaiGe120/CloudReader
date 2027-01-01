@@ -17,9 +17,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
 import io.github.haige120.cloudreader.sync.afterInitialDistinct
 
 class CloudReaderApp : Application() {
+    internal val readingTime by lazy { AndroidReadingTime(this) }
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val sessions by lazy { ReaderSessions(applicationScope, database.libraryDao()) }
     val database by lazy { CloudReaderDatabase.get(this) }
@@ -32,6 +34,7 @@ class CloudReaderApp : Application() {
             OAuthConnector(this, preferences, vault).refreshGoogleToken()
         }
     }
+    val syncRequests = MutableStateFlow(0)
     val syncOutcome = MutableStateFlow<SyncOutcome?>(null)
     val ready = CompletableDeferred<Unit>()
 
@@ -46,8 +49,22 @@ class CloudReaderApp : Application() {
         return ai.ask(profile, chat.messages, title, selected, nearby)
     }
 
+    /** Queue edits in gesture order even if the reader closes before DataStore finishes writing. */
+    internal fun saveReadingPreferences(changes: Map<String, String>) {
+        applicationScope.launch(Dispatchers.Main.immediate) {
+            try {
+                preferences.set(changes)
+            } catch (_: java.io.IOException) {
+                android.widget.Toast.makeText(this@CloudReaderApp, "Could not save reading settings.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        // AndroidX loads this Application in an isolated PDF renderer with no access to app storage.
+        if (android.os.Process.isIsolated()) return
+        readingTime // Clear any leftover notification after an interrupted session.
         applicationScope.launch {
             preferences.selectedProviders.afterInitialDistinct().collect {
                 applicationScope.launch { requestSync(SyncTrigger.PROVIDER_SELECTION) }
@@ -61,6 +78,17 @@ class CloudReaderApp : Application() {
 
     suspend fun requestSync(trigger: SyncTrigger): SyncOutcome {
         ready.await()
-        return sync.request(trigger).also { syncOutcome.value = it }
+        syncRequests.update { it + 1 }
+        return try {
+            sync.request(trigger).also {
+                syncOutcome.value = it
+                if (it.successful.isNotEmpty() && it.failed.isEmpty()) {
+                    try { preferences.set("sync.lastSuccess", System.currentTimeMillis().toString()) }
+                    catch (_: java.io.IOException) { /* A local timestamp must not fail a completed sync. */ }
+                }
+            }
+        } finally {
+            syncRequests.update { it - 1 }
+        }
     }
 }

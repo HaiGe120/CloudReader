@@ -1,41 +1,28 @@
 package io.github.haige120.cloudreader
 
 import android.app.Activity
+import io.github.haige120.cloudreader.ui.*
 import android.content.Intent
 import io.github.haige120.cloudreader.ui.BookContextPreview
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -53,11 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.haige120.cloudreader.ai.AIProfile
@@ -168,6 +153,8 @@ fun SettingsScreen(
     onMessage: (String) -> Unit,
     onGoogleCredentialsSaved: () -> Unit = {},
     settingsModel: SettingsViewModel? = null,
+    page: SettingsPage,
+    onPage: (SettingsPage) -> Unit,
     agent: io.github.haige120.cloudreader.core.agent.AgentConnection? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -186,150 +173,185 @@ fun SettingsScreen(
         if (state.googleCredentialsSavedRevision > 0) onGoogleCredentialsSaved()
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Settings", fontFamily = FontFamily.Serif, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
-        Text("Library connection details stay on this device. Sync copies books, progress, favorites, deletions, and saved conversations.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SectionTitle("Reading")
-        val translate by app.preferences.observe(WordTranslation.ENABLED, "false").collectAsState(initial = "false")
-        val target by app.preferences.observe(WordTranslation.TARGET, WordTranslation.AUTOMATIC).collectAsState(initial = WordTranslation.AUTOMATIC)
-        var showLanguages by remember { mutableStateOf(false) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Translate selected English words", Modifier.weight(1f))
-            Switch(translate.toBoolean(), { scope.launch { app.preferences.setBool(WordTranslation.ENABLED, it) } },
-                modifier = Modifier.semantics { contentDescription = "Translate selected English words" })
-        }
-        TextButton(onClick = { showLanguages = true }) {
-            Text("Translation language · " + WordTranslation.label(WordTranslation.target(activity, target)))
-        }
-        if (showLanguages) TranslationLanguagePicker(activity, choose = { id ->
-            scope.launch { app.preferences.set(WordTranslation.TARGET, id) }
-            showLanguages = false
-        }, dismiss = { showLanguages = false })
-        SectionTitle("App appearance")
-        val appearance by app.preferences.observe("app.appearance", "system").collectAsState(initial = "system")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("system", "light", "dark").forEach { choice ->
-                FilterChip(appearance == choice, { scope.launch { app.preferences.set("app.appearance", choice) } },
-                    label = { Text(choice.replaceFirstChar(Char::uppercase)) })
-            }
-        }
-        if (agent != null) io.github.haige120.cloudreader.ui.AgentSettings(agent)
-        SectionTitle("Sync destinations")
-        Text("Connect Google Drive, choose your account and allow backup access. No client ID or secret is needed for the standard connection.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (state.googleUseCustomCredentials) {
-            Text("This device is using a custom Google project. Your saved credentials are retained.", style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { model.setCustomGoogleCredentials(false) }, enabled = !googleConnection.busy && !state.googleCredentialsSaving) { Text("Use standard Google connection") }
-        }
-        providerIDs.forEach { id ->
-            val folderReady = id != "filesFolder" || state.folderName.isNotBlank()
-            val providerReady = folderReady && (id != "googleDrive" || !state.googleCredentialsSaving)
-            SyncDestinationCard(
-                title = providerNames.getValue(id),
-                subtitle = if (id == "filesFolder" && !folderReady) "Choose a folder to enable sync" else if (id in selected) "Selected for foreground sync" else "Not selected",
-                selected = id in selected, enabled = providerReady,
-                onSelected = { model.selectProvider(id, it) },
-            ) {
-                when (id) {
-                    "googleDrive" -> TextButton(onClick = onConnectGoogle, enabled = !googleConnection.busy && !state.googleCredentialsSaving) {
-                        Text(if (googleConnection.busy) "Connecting…" else if (id in selected) "Reconnect" else "Connect")
+    val outcome by app.syncOutcome.collectAsStateWithLifecycle()
+    val requests by app.syncRequests.collectAsStateWithLifecycle()
+    val syncing = requests > 0
+    val status = when {
+        syncing -> "Syncing…"
+        selected.isEmpty() -> "No destinations selected"
+        outcome?.failed?.keys?.any { it in selected } == true -> "Sync needs attention"
+        !outcome?.successful.isNullOrEmpty() && outcome!!.successful.containsAll(selected) -> "Up to date"
+        selected.size == 1 -> "1 destination selected"
+        else -> "${selected.size} destinations selected"
+    }
+    SettingsPane(page, onPage) {
+        when (page) {
+            SettingsPage.GENERAL -> {
+                val appearance by remember(app) { app.preferences.observe("app.appearance", "system") }.collectAsState(initial = "system")
+                AppAppearance(appearance.replaceFirstChar(Char::uppercase)) { choice ->
+                    scope.launch { app.preferences.set("app.appearance", choice.lowercase()) }
+                }
+                SettingsGroup("Reading") {
+                    SettingsLink(SettingsPage.AI, onPage)
+                    HorizontalDivider()
+                    val translate by app.preferences.observe(WordTranslation.ENABLED, "false").collectAsState(initial = "false")
+                    val target by app.preferences.observe(WordTranslation.TARGET, WordTranslation.AUTOMATIC).collectAsState(initial = WordTranslation.AUTOMATIC)
+                    var showLanguages by remember { mutableStateOf(false) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Translate selected English words", Modifier.weight(1f))
+                        Switch(translate.toBoolean(), { scope.launch { app.preferences.setBool(WordTranslation.ENABLED, it) } },
+                            modifier = Modifier.semantics { contentDescription = "Translate selected English words" })
                     }
-                    "dropbox" -> TextButton(onClick = {
-                        scope.launch { runCatching { OAuthConnector(activity, app.preferences, app.vault).connectDropbox() }.onSuccess { onMessage(it) }.onFailure { onMessage(it.localizedMessage ?: "Dropbox sign-in failed") } }
-                    }) { Text("Sign in") }
-                    "pCloud" -> TextButton(onClick = {
-                        scope.launch { runCatching { OAuthConnector(activity, app.preferences, app.vault).connectPCloud() }.onSuccess { model.selectProvider(id, true); onMessage(it) }.onFailure { onMessage(it.localizedMessage ?: "pCloud sign-in failed") } }
-                    }) { Text("Sign in") }
-                    "filesFolder" -> TextButton(onClick = onPickFolder) { Text(if (folderReady) "Change" else "Choose") }
-                    else -> Unit
+                    TextButton(onClick = { showLanguages = true }) {
+                        Text("Translation language · " + WordTranslation.label(WordTranslation.target(activity, target)))
+                    }
+                    if (showLanguages) TranslationLanguagePicker(activity, choose = { id ->
+                        scope.launch { app.preferences.set(WordTranslation.TARGET, id) }
+                        showLanguages = false
+                    }, dismiss = { showLanguages = false })
+                    ReadingNotificationSetting(app, onMessage)
+                }
+                if (agent != null) SettingsGroup { AgentSettings(agent) }
+                SettingsGroup { SettingsLink(SettingsPage.STORAGE, onPage, status) }
+                val version = remember(app) { app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty() }
+                LibraryInfo(version) {
+                    runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/HaiGe120/CloudReader"))) }
+                        .onFailure { onMessage("No browser is available.") }
                 }
             }
-            if (id == "googleDrive") {
-                val status = if (googleConnection.busy) "Waiting for Google authorization…" else googleConnection.message
-                if (status != null) ConnectionStatus(
-                    status, needsAttention = googleConnection.failed,
-                    onSetup = if (googleConnection.requiresSetup) ({ showGoogleSetup = true }) else null,
+            SettingsPage.STORAGE -> {
+                val last by remember(app) { app.preferences.observe("sync.lastSuccess", "") }.collectAsState(initial = "")
+                val configured by androidx.compose.runtime.produceState(emptySet<String>(), model, selected, googleConnection) {
+                    value = withContext(Dispatchers.IO) { model.configuredProviders() }
+                }
+                SyncSummaryCard(status, selected.isNotEmpty() && !googleConnection.busy, syncing, {
+                    app.applicationScope.launch { app.requestSync(io.github.haige120.cloudreader.sync.SyncTrigger.MANUAL) }
+                }, last.toLongOrNull()?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) })
+                SectionTitle("Sync destinations")
+                Text("Connect Google Drive, choose your account and allow backup access. No client ID or secret is needed for the standard connection.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.googleUseCustomCredentials) {
+                    Text("This device is using a custom Google project. Your saved credentials are retained.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { model.setCustomGoogleCredentials(false) }, enabled = !googleConnection.busy && !state.googleCredentialsSaving) { Text("Use standard Google connection") }
+                }
+                providerIDs.forEach { id ->
+                    val configuredHere = if (id == "filesFolder") state.folderName.isNotBlank() else id in configured
+                    val providerReady = !syncing && (configuredHere || id in selected) && (id != "googleDrive" || !state.googleCredentialsSaving)
+                    SyncDestinationCard(
+                        title = providerNames.getValue(id),
+                        subtitle = when {
+                            id in selected -> "Selected for foreground sync"
+                            configuredHere -> "Connected"
+                            id == "filesFolder" -> "Choose a folder to enable sync"
+                            id == "webDAV" || id == "sftp" -> "Set up this connection below"
+                            else -> "Not connected"
+                        },
+                        selected = id in selected, enabled = providerReady,
+                        onSelected = { model.selectProvider(id, it) },
+                    ) {
+                        when (id) {
+                            "googleDrive" -> TextButton(onClick = onConnectGoogle, enabled = !googleConnection.busy && !state.googleCredentialsSaving) {
+                                Text(if (googleConnection.busy) "Connecting…" else if (id in selected) "Reconnect" else "Connect")
+                            }
+                            "dropbox" -> TextButton(onClick = {
+                                scope.launch { runCatching { OAuthConnector(activity, app.preferences, app.vault).connectDropbox() }.onSuccess { onMessage(it) }.onFailure { onMessage(it.localizedMessage ?: "Dropbox sign-in failed") } }
+                            }) { Text("Sign in") }
+                            "pCloud" -> TextButton(onClick = {
+                                scope.launch { runCatching { OAuthConnector(activity, app.preferences, app.vault).connectPCloud() }.onSuccess { model.selectProvider(id, true); onMessage(it) }.onFailure { onMessage(it.localizedMessage ?: "pCloud sign-in failed") } }
+                            }) { Text("Sign in") }
+                            "filesFolder" -> TextButton(onClick = onPickFolder) { Text(if (configuredHere) "Change" else "Choose") }
+                            else -> Unit
+                        }
+                    }
+                    if (id == "googleDrive") {
+                        val status = if (googleConnection.busy) "Waiting for Google authorization…" else googleConnection.message
+                        if (status != null) ConnectionStatus(
+                            status, needsAttention = googleConnection.failed,
+                            onSetup = if (googleConnection.requiresSetup) ({ showGoogleSetup = true }) else null,
+                        )
+                    }
+                }
+                TextButton(onClick = { showAdvancedGoogle = !showAdvancedGoogle }) { Text(if (showAdvancedGoogle) "Hide advanced Google settings" else "Advanced Google settings (optional)") }
+                if (showAdvancedGoogle) {
+                SectionTitle("Advanced Google settings")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(modifier = Modifier.semantics { contentDescription = "Use custom Google credentials" }, checked = state.googleUseCustomCredentials, onCheckedChange = model::setCustomGoogleCredentials, enabled = !googleConnection.busy && !state.googleCredentialsSaving)
+                    Text("Use my own Google Cloud project", modifier = Modifier.padding(start = 12.dp))
+                }
+                TextButton(onClick = { showGoogleSetup = true }) { Text("Google connection help and registration") }
+                if (state.googleUseCustomCredentials) {
+                Text("Android needs two OAuth clients in the same Google Cloud project: an Android registration for this installed app, and a Web application client for the ID and secret below. A Web ID and secret alone cannot register the app.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { showGoogleSetup = true }) { Text("Google setup and Android registration") }
+                Field("Google OAuth client ID (Web application)", state.googleClientId, { model.update(SettingsField.GOOGLE_CLIENT_ID, it) }, placeholder = "…apps.googleusercontent.com")
+                SecretField("Google OAuth client secret", state.googleClientSecret, { model.update(SettingsField.GOOGLE_CLIENT_SECRET, it) }, "Leave blank to keep the saved secret for this ID")
+                if (state.googleSecretSaved && state.googleClientId.trim() == state.googleSavedClientId.trim()) {
+                    Text("A secret is saved on this device for this client ID. The empty field does not erase it.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Button(onClick = { model.saveGoogleCredentials() }, enabled = !googleConnection.busy && !state.googleCredentialsSaving) { Text(if (state.googleCredentialsSaving) "Saving…" else "Save Google app credentials") }
+                Text("Save first, then tap Connect above. Changing credentials requires reconnecting. Turn off custom setup to use standard Google connection without erasing these credentials.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                }
+
+                SectionTitle("Other provider app IDs")
+                Field("Dropbox app key", state.dropboxKey, { model.update(SettingsField.DROPBOX_KEY, it) })
+                Field("pCloud app key", state.pcloudKey, { model.update(SettingsField.PCLOUD_KEY, it) })
+                Button(onClick = { model.saveProviderIDs() }) { Text("Save provider app IDs") }
+
+                SectionTitle("HTTPS WebDAV")
+                Field("Server URL", state.webdavUrl, { model.update(SettingsField.WEBDAV_URL, it) }, placeholder = "https://example.com/dav")
+                Field("Username", state.webdavUser, { model.update(SettingsField.WEBDAV_USER, it) })
+                SecretField("Password", state.webdavPassword, { model.update(SettingsField.WEBDAV_PASSWORD, it) }, "Leave blank to keep the saved password")
+                Button(onClick = { model.saveWebDav() }) { Text("Save WebDAV") }
+
+                SectionTitle("Pinned-host-key SFTP")
+                Field("Host", state.sftpHost, { model.update(SettingsField.SFTP_HOST, it) })
+                Field("Port", state.sftpPort, { model.update(SettingsField.SFTP_PORT, it) }, placeholder = "22")
+                Field("Username", state.sftpUser, { model.update(SettingsField.SFTP_USER, it) })
+                SecretField("Password", state.sftpPassword, { model.update(SettingsField.SFTP_PASSWORD, it) }, "Leave blank to keep the saved password")
+                Field("Remote directory", state.sftpDirectory, { model.update(SettingsField.SFTP_DIRECTORY, it) }, placeholder = "CloudReader")
+                Field("OpenSSH host public key", state.sftpKey, { model.update(SettingsField.SFTP_KEY, it) }, placeholder = "ssh-ed25519 AAAA…")
+                Button(onClick = { model.saveSftp() }) { Text("Save pinned SFTP") }
+            }
+            SettingsPage.AI -> {
+                SectionTitle("Remote AI profile")
+                Field("Profile name", state.aiName, { model.update(SettingsField.AI_NAME, it) })
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("openAIResponses", "openAIChatCompletions", "anthropicMessages").forEach { choice ->
+                        FilterChip(selected = state.aiProtocol == choice, onClick = { model.update(SettingsField.AI_PROTOCOL, choice) }, label = {
+                            Text(when (choice) { "openAIResponses" -> "Responses"; "openAIChatCompletions" -> "Chat Completions"; else -> "Anthropic" })
+                        })
+                    }
+                }
+                Field("Model", state.aiModel, { model.update(SettingsField.AI_MODEL, it) }, placeholder = "Model ID")
+                Field("Custom HTTPS endpoint (optional)", state.aiEndpoint, { model.update(SettingsField.AI_ENDPOINT, it) }, placeholder = "Leave blank for the provider default")
+                SecretField("API key", state.aiKey, { model.update(SettingsField.AI_KEY, it) })
+                var browse by remember { mutableStateOf(false) }
+                TextButton(onClick = { browse = true }) { Text("Browse models") }
+                if (browse) ModelPicker(
+                    load = { app.ai.models(AIProfile(protocol = state.aiProtocol, endpoint = state.aiEndpoint.trim()), state.aiKey) },
+                    choose = { model.update(SettingsField.AI_MODEL, it); browse = false }, dismiss = { browse = false }
                 )
+                val search by app.preferences.observe("ai.webSearch", "false").collectAsState(initial = "false")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Allow provider web search", Modifier.weight(1f))
+                    Switch(search.toBoolean(), { scope.launch { app.preferences.setBool("ai.webSearch", it) } },
+                        modifier = Modifier.semantics { contentDescription = "Allow provider web search" })
+                }
+                val fallback by app.preferences.observe("ai.offlineFallback", "true").collectAsState(initial = "true")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Use installed Gemini Nano when offline", Modifier.weight(1f))
+                    Switch(fallback.toBoolean(), { scope.launch { app.preferences.setBool("ai.offlineFallback", it) } },
+                        modifier = Modifier.semantics { contentDescription = "Use installed Gemini Nano when offline" })
+                }
+                TextButton(onClick = { model.removeAiKey() }) { Text("Remove saved API key") }
+                Button(onClick = { model.saveAi() }) { Text("Save AI profile") }
+                Text("Your password manager can carry a saved copy of this AI profile and its API key to another Android device.")
+                Row {
+                    TextButton(onClick = { scope.launch { transferAiSettings(activity, model, save = true, onMessage) } }) { Text("Save copy") }
+                    TextButton(onClick = { scope.launch { transferAiSettings(activity, model, save = false, onMessage) } }) { Text("Restore copy") }
+                }
+                Text("Book chats start with context enabled. Turn it off before sending to keep book details out of the request. Offline answers require a supported device with Gemini Nano available.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
         }
-        TextButton(onClick = { showAdvancedGoogle = !showAdvancedGoogle }) { Text(if (showAdvancedGoogle) "Hide advanced Google settings" else "Advanced Google settings (optional)") }
-        if (showAdvancedGoogle) {
-        SectionTitle("Advanced Google settings")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(modifier = Modifier.semantics { contentDescription = "Use custom Google credentials" }, checked = state.googleUseCustomCredentials, onCheckedChange = model::setCustomGoogleCredentials, enabled = !googleConnection.busy && !state.googleCredentialsSaving)
-            Text("Use my own Google Cloud project", modifier = Modifier.padding(start = 12.dp))
-        }
-        TextButton(onClick = { showGoogleSetup = true }) { Text("Google connection help and registration") }
-        if (state.googleUseCustomCredentials) {
-        Text("Android needs two OAuth clients in the same Google Cloud project: an Android registration for this installed app, and a Web application client for the ID and secret below. A Web ID and secret alone cannot register the app.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = { showGoogleSetup = true }) { Text("Google setup and Android registration") }
-        Field("Google OAuth client ID (Web application)", state.googleClientId, { model.update(SettingsField.GOOGLE_CLIENT_ID, it) }, placeholder = "…apps.googleusercontent.com")
-        SecretField("Google OAuth client secret", state.googleClientSecret, { model.update(SettingsField.GOOGLE_CLIENT_SECRET, it) }, "Leave blank to keep the saved secret for this ID")
-        if (state.googleSecretSaved && state.googleClientId.trim() == state.googleSavedClientId.trim()) {
-            Text("A secret is saved on this device for this client ID. The empty field does not erase it.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Button(onClick = { model.saveGoogleCredentials() }, enabled = !googleConnection.busy && !state.googleCredentialsSaving) { Text(if (state.googleCredentialsSaving) "Saving…" else "Save Google app credentials") }
-        Text("Save first, then tap Connect above. Changing credentials requires reconnecting. Turn off custom setup to use standard Google connection without erasing these credentials.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        }
-
-        SectionTitle("Other provider app IDs")
-        Field("Dropbox app key", state.dropboxKey, { model.update(SettingsField.DROPBOX_KEY, it) })
-        Field("pCloud app key", state.pcloudKey, { model.update(SettingsField.PCLOUD_KEY, it) })
-        Button(onClick = { model.saveProviderIDs() }) { Text("Save provider app IDs") }
-
-        SectionTitle("HTTPS WebDAV")
-        Field("Server URL", state.webdavUrl, { model.update(SettingsField.WEBDAV_URL, it) }, placeholder = "https://example.com/dav")
-        Field("Username", state.webdavUser, { model.update(SettingsField.WEBDAV_USER, it) })
-        SecretField("Password", state.webdavPassword, { model.update(SettingsField.WEBDAV_PASSWORD, it) }, "Leave blank to keep the saved password")
-        Button(onClick = { model.saveWebDav() }) { Text("Save WebDAV") }
-
-        SectionTitle("Pinned-host-key SFTP")
-        Field("Host", state.sftpHost, { model.update(SettingsField.SFTP_HOST, it) })
-        Field("Port", state.sftpPort, { model.update(SettingsField.SFTP_PORT, it) }, placeholder = "22")
-        Field("Username", state.sftpUser, { model.update(SettingsField.SFTP_USER, it) })
-        SecretField("Password", state.sftpPassword, { model.update(SettingsField.SFTP_PASSWORD, it) }, "Leave blank to keep the saved password")
-        Field("Remote directory", state.sftpDirectory, { model.update(SettingsField.SFTP_DIRECTORY, it) }, placeholder = "CloudReader")
-        Field("OpenSSH host public key", state.sftpKey, { model.update(SettingsField.SFTP_KEY, it) }, placeholder = "ssh-ed25519 AAAA…")
-        Button(onClick = { model.saveSftp() }) { Text("Save pinned SFTP") }
-
-        SectionTitle("Remote AI profile")
-        Field("Profile name", state.aiName, { model.update(SettingsField.AI_NAME, it) })
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("openAIResponses", "openAIChatCompletions", "anthropicMessages").forEach { choice ->
-                FilterChip(selected = state.aiProtocol == choice, onClick = { model.update(SettingsField.AI_PROTOCOL, choice) }, label = {
-                    Text(when (choice) { "openAIResponses" -> "Responses"; "openAIChatCompletions" -> "Chat Completions"; else -> "Anthropic" })
-                })
-            }
-        }
-        Field("Model", state.aiModel, { model.update(SettingsField.AI_MODEL, it) }, placeholder = "Model ID")
-        Field("Custom HTTPS endpoint (optional)", state.aiEndpoint, { model.update(SettingsField.AI_ENDPOINT, it) }, placeholder = "Leave blank for the provider default")
-        SecretField("API key", state.aiKey, { model.update(SettingsField.AI_KEY, it) })
-        var browse by remember { mutableStateOf(false) }
-        TextButton(onClick = { browse = true }) { Text("Browse models") }
-        if (browse) ModelPicker(
-            load = { app.ai.models(AIProfile(protocol = state.aiProtocol, endpoint = state.aiEndpoint.trim()), state.aiKey) },
-            choose = { model.update(SettingsField.AI_MODEL, it); browse = false }, dismiss = { browse = false }
-        )
-        val search by app.preferences.observe("ai.webSearch", "false").collectAsState(initial = "false")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Allow provider web search", Modifier.weight(1f))
-            Switch(search.toBoolean(), { scope.launch { app.preferences.setBool("ai.webSearch", it) } },
-                modifier = Modifier.semantics { contentDescription = "Allow provider web search" })
-        }
-        val fallback by app.preferences.observe("ai.offlineFallback", "true").collectAsState(initial = "true")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Use installed Gemini Nano when offline", Modifier.weight(1f))
-            Switch(fallback.toBoolean(), { scope.launch { app.preferences.setBool("ai.offlineFallback", it) } },
-                modifier = Modifier.semantics { contentDescription = "Use installed Gemini Nano when offline" })
-        }
-        TextButton(onClick = { model.removeAiKey() }) { Text("Remove saved API key") }
-        Button(onClick = { model.saveAi() }) { Text("Save AI profile") }
-        Text("Your password manager can carry a saved copy of this AI profile and its API key to another Android device.")
-        Row {
-            TextButton(onClick = { scope.launch { transferAiSettings(activity, model, save = true, onMessage) } }) { Text("Save copy") }
-            TextButton(onClick = { scope.launch { transferAiSettings(activity, model, save = false, onMessage) } }) { Text("Restore copy") }
-        }
-        Text("Book chats start with context enabled. Turn it off before sending to keep book details out of the request. Offline answers require a supported device with Gemini Nano available.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         Spacer(Modifier.height(18.dp))
     }
     if (showGoogleSetup) {

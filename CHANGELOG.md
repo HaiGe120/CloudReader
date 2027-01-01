@@ -1,5 +1,23 @@
 # Changelog
 
+## Android, Windows and Linux 1.3.1 preview — 2027-01-01
+
+- Resume the latest unfinished book from a floating shortcut or a larger card on wide screens. Switch between covers and a list, sort the shelf, and search by title or author.
+- Preview font size, font family and paper presets directly on the page. Open the additional options for layout, custom colors and reset.
+- See time spent reading each book on this device. Timing pauses in the background. Android can also show an optional time-only notification.
+- Open **Settings → Sync & Storage** for destination controls, last sync time and manual sync. AI settings have their own page.
+
+[Downloads and upgrade notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview)
+
+## Android, Windows and Linux 1.3.0 preview — 2027-01-01
+
+- Find text in EPUB, FB2, TXT and text-based PDFs. Step through matches and return to your starting passage.
+- Search the library by title or author. Filter by Favorites, Reading or Finished and mark a book as finished from the shelf.
+- Restore the passage after layout changes, calculate EPUB progress by text length and preserve newer synced positions when a title or favorite changes.
+- Select EPUB text to review an Ask AI draft before sending it.
+
+[Downloads and upgrade notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.0-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/runs/53002560729)
+
 ## Android, Windows and Linux 1.2.8 preview — 2026-12-27
 
 - Android now drops old reader locations when sync changes the saved position or replaces a book. Changes to a title or favorite preserve the exact position in an unchanged book.

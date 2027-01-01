@@ -6,8 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
-import io.github.haige120.cloudreader.data.CloudReaderPreferences
-import io.github.haige120.cloudreader.data.SecureVault
 import io.github.haige120.cloudreader.sync.GoogleOAuthConfiguration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -124,6 +122,17 @@ class SettingsViewModel(
             SettingsField.AI_ENDPOINT -> mutableState.value.copy(aiEndpoint = value)
             SettingsField.AI_KEY -> mutableState.value.copy(aiKey = value)
         }
+    }
+
+    /** Look up connection presence only. Never put provider tokens in UI state. */
+    internal suspend fun configuredProviders(): Set<String> = buildSet {
+        if (!store.getSecret("googleDrive.accessToken").isNullOrBlank() ||
+            !store.getSecret("googleDrive.refreshToken").isNullOrBlank()) add("googleDrive")
+        if (!store.getSecret("dropbox.accessToken").isNullOrBlank() ||
+            !store.getSecret("dropbox.refreshToken").isNullOrBlank()) add("dropbox")
+        if (!store.getSecret("pcloud.accessToken").isNullOrBlank()) add("pCloud")
+        if (store.get("webdav.url")?.startsWith("https://") == true) add("webDAV")
+        if (!store.getSecret("sftp.host").isNullOrBlank() && !store.getSecret("sftp.hostKey").isNullOrBlank()) add("sftp")
     }
 
     fun selectProvider(id: String, selected: Boolean) = scope.launch { store.selectProvider(id, selected) }

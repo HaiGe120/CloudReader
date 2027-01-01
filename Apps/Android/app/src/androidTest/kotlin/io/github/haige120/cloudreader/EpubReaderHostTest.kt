@@ -14,7 +14,12 @@ import androidx.test.espresso.action.GeneralClickAction
 import androidx.test.espresso.action.Press
 import androidx.test.espresso.action.Tap
 import androidx.test.espresso.action.ViewActions.click
-import androidx.test.espresso.action.ViewActions.scrollTo
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import org.junit.Rule
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -43,7 +48,6 @@ import org.readium.r2.navigator.preferences.ColumnCount
 import org.readium.r2.navigator.preferences.FontFamily
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
-import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.streamer.PublicationOpener
@@ -58,6 +62,8 @@ import java.util.zip.ZipOutputStream
 @OptIn(ExperimentalReadiumApi::class)
 @RunWith(AndroidJUnit4::class)
 class EpubReaderHostTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
     private fun selectQuiet(reader: FixtureReader) {
         reader.await("The publication must finish applying its reading style") {
             reader.javascript("document.body.hasAttribute('data-cloudreader-applied')") == "true"
@@ -167,11 +173,11 @@ class EpubReaderHostTest {
         reader.tapPublication(0.5f)
         reader.await("Center tap must expose appearance") { reader.controlsVisible() }
         onView(withContentDescription("Reading appearance")).perform(click())
-        onView(withText("Page layout")).inRoot(isDialog()).check(matches(isDisplayed()))
-        onView(withText("Dark")).perform(scrollTo(), click())
-        onView(withText("Mono")).perform(scrollTo(), click())
-        onView(withContentDescription("Larger text")).perform(scrollTo(), click())
-        onView(withText("Done")).perform(click())
+        compose.onNodeWithContentDescription("Dark").performClick()
+        compose.onNodeWithContentDescription("Font").performClick()
+        compose.onNodeWithText("Mono").performClick()
+        compose.onNodeWithContentDescription("Increase text size").performClick()
+        compose.onNodeWithContentDescription("Done").performClick()
 
         reader.await("All appearance changes must be saved through the supplied store boundary") {
             reader.changes["reader.theme"] == "dark" && reader.changes["reader.font"] == "mono" &&
@@ -315,7 +321,7 @@ class EpubReaderHostTest {
                     reader = FixtureReader(activity, scenario, chrome)
                     reader.host = EpubReaderHost(
                         activity, chrome, R.id.epub_viewer_container,
-                        onSettingChanged = { key, value -> reader.changes[key] = value },
+                        onSettingsChanged = { reader.changes.putAll(it) },
                         onSelectedText = { reader.asked = it },
                         onHighlight = { text, anchor -> reader.highlight = text to anchor },
                     )
@@ -337,7 +343,7 @@ class EpubReaderHostTest {
         }
     }
 
-    private class FixtureReader(
+    private inner class FixtureReader(
         val activity: EpubReaderActivity,
         private val scenario: ActivityScenario<EpubReaderActivity>,
         private val chrome: NativeReaderChrome,
@@ -365,8 +371,9 @@ class EpubReaderHostTest {
 
         fun changeLayout(label: String, value: String) {
             onView(withContentDescription("Reading appearance")).perform(click())
-            onView(withText(label)).inRoot(isDialog()).perform(scrollTo(), click())
-            onView(withText("Done")).perform(click())
+            compose.onNodeWithContentDescription("More appearance options").performClick()
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Done").performScrollTo().performClick()
             await("The selected layout must be saved") { changes[EpubReaderAppearance.LAYOUT_KEY] == value }
         }
 

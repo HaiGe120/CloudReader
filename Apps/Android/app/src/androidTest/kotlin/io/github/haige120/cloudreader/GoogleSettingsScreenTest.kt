@@ -55,11 +55,20 @@ class GoogleSettingsScreenTest {
                 CloudReaderTheme(darkTheme = dark) {
                     Surface(color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
                         Box(Modifier.fillMaxSize().testTag("real-settings-screen")) {
-                            SettingsScreen(activity, app, {}, GoogleDriveConnectionState(), {}, {}, settingsModel = model)
+                            val page = androidx.compose.runtime.remember {
+                                androidx.compose.runtime.mutableStateOf(io.github.haige120.cloudreader.ui.SettingsPage.GENERAL)
+                            }
+                            SettingsScreen(activity, app, {}, GoogleDriveConnectionState(), {}, {}, settingsModel = model,
+                                page = page.value, onPage = { page.value = it })
                         }
                     }
                 }
             }
+            compose.onNodeWithText("Google OAuth client secret").assertDoesNotExist()
+            compose.onNodeWithText("AI settings").performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithText("API key").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("Back to settings").performClick()
+            compose.onNodeWithText("Sync & Storage").performScrollTo().assertIsDisplayed().performClick()
             compose.onNodeWithText("Connect", useUnmergedTree = true).assertIsDisplayed().assertIsEnabled()
             compose.onNodeWithText("Google OAuth client ID (Web application)").assertDoesNotExist()
             compose.onNodeWithText("Google OAuth client secret").assertDoesNotExist()

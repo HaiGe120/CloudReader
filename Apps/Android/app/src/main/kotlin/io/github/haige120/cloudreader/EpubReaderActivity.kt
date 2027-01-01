@@ -110,8 +110,9 @@ class EpubReaderActivity : AppCompatActivity() {
             }
             readerHost = EpubReaderHost(
                 this@EpubReaderActivity, chrome, containerId,
-                onSettingChanged = { key, value -> app.preferences.set(key, value) },
+                onSettingsChanged = { app.preferences.set(it) },
                 appAppearance = appTheme,
+                onReady = { if (!invalidated) chrome.readingReady(book.id) },
                 onSelectedText = { selected ->
                     lifecycleScope.launch {
                         val navigator = readerHost?.navigator

@@ -1,6 +1,6 @@
 # Linux
 
-Download the **Debian 12 amd64 DEB** from the [1.2.3 desktop preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.2.3-desktop-preview). The release includes SHA-256 checksums, dependency notices and links to the bundled runtimes’ source.
+Download the **Debian 12 amd64 DEB** from the [1.3.1 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview). The release includes SHA-256 checksums, dependency notices and links to the bundled runtimes’ source.
 
 Debian 12 x64 is the packaging baseline for the shared app in `Apps/Desktop`.
 Run `bash scripts/build-app.sh linux` with JDK 17 and the `fakeroot`/Debian packaging

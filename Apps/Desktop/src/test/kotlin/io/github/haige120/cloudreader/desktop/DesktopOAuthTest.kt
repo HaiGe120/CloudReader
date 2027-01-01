@@ -1,5 +1,6 @@
 package io.github.haige120.cloudreader.desktop
 
+import io.github.haige120.cloudreader.ui.SettingsPage
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.URLDecoder
@@ -65,6 +66,36 @@ class DesktopOAuthTest {
             assertEquals("", client.clientId)
             assertEquals("", client.clientSecret)
         }
+    }
+
+    @Test fun savingAppearanceOrAILeavesStorageAndItsCredentialsUntouched() {
+        val f = fixture(mapOf(CLIENT_ID to CUSTOM_ID, MODE to "true"))
+        val initial = f.diskState()
+        val edits = mapOf("app.appearance" to "Dark", "ai.model" to "new-model", MODE to "false", ENABLED to "false")
+        val secrets = mapOf(CLIENT_SECRET to "do-not-apply", "webdav.password" to "unused")
+        for (page in listOf(SettingsPage.GENERAL, SettingsPage.AI)) {
+            saveDesktopSettings(f.settings, f.secrets, edits.filterKeys(page::owns), secrets.filterKeys(page::owns))
+        }
+        val expected = initial.first + mapOf("app.appearance" to "Dark", "ai.model" to "new-model")
+        assertEquals(expected, f.diskState().first)
+        assertEquals(initial.second, f.diskState().second)
+        assertEquals(SEEDED_TOKENS, f.tokens())
+    }
+
+    @Test fun pendingStorageEditsBlockSyncUntilSavedAndRespectLegacyGoogleMode() {
+        val f = fixture(mapOf(CLIENT_ID to CUSTOM_ID))
+        val values = mapOf(CLIENT_ID to CUSTOM_ID, MODE to "true", ENABLED to "true", "app.appearance" to "Dark")
+        fun pending(form: Map<String, String>, passwords: Map<String, String> = emptyMap()) =
+            pendingStorageChanges(f.settings, f.secrets, form, passwords)
+        assertFalse(pending(values, mapOf("ai.apiKey" to "draft")))
+        assertTrue(pending(values + (MODE to "false")))
+        assertTrue(pending(values + (ENABLED to "false")))
+        assertTrue(pending(values, mapOf("webdav.password" to "draft")))
+        val changed = (values + (ENABLED to "false")).filterKeys(SettingsPage.STORAGE::owns)
+        saveDesktopSettings(f.settings, f.secrets, changed, emptyMap())
+        assertFalse(pending(changed))
+        assertEquals("false", f.settings.get(ENABLED))
+        assertEquals(SEEDED_TOKENS, f.tokens())
     }
 
     @Test fun absentModeUsesBundledWhenNoSavedClientAndDoesNotMutateAnything() {

@@ -1,6 +1,9 @@
 package io.github.haige120.cloudreader.desktop
 
 import androidx.compose.ui.awt.ComposeWindow
+import io.github.haige120.cloudreader.core.application.ReaderLayout
+import io.github.haige120.cloudreader.core.application.ReadingTimer
+import java.util.concurrent.atomic.AtomicLong
 import javafx.application.Platform
 import javafx.embed.swing.JFXPanel
 import javafx.scene.input.KeyCode
@@ -49,6 +52,86 @@ class DesktopFindDialogTest {
         return listOf(context) + (0 until context.accessibleChildrenCount).flatMap {
             context.getAccessibleChild(it)?.let(::nodes).orEmpty()
         }
+    }
+
+    @Test fun appearanceChangesTheMountedPageAndResetPreservesItsBounds() {
+        assumeTrue(System.getenv("CLOUDREADER_GUI_TESTS") == "1")
+        val root = tmp.root.toPath()
+        val settings = DesktopSettings(root.resolve("appearance.properties"))
+        settings.save(mapOf("reader.customBackground" to "#123456"))
+        val secrets = DesktopSecrets(root, settings)
+        val file = Files.writeString(root.resolve("reading.txt"), "The tide comes in.\n".repeat(200))
+        val book = BookRecord(newBookId(), "Tide", BookFormat.TXT, file, Instant.now())
+        val clock = AtomicLong(0L)
+        val elapsed = AtomicLong(12_000L)
+        val timer = ReadingTimer({ elapsed.get() }, { _, ms -> elapsed.set(ms) }, now = clock::get)
+        val window = swing {
+            ComposeWindow().apply {
+                title = "CloudReader isolated appearance check"
+                setSize(830, 680)
+                setContent {
+                    DesktopReader(book, root.resolve("cache"), settings, secrets, false, {},
+                        { _, _ -> }, { _, _ -> }, timer = timer)
+                }
+                isVisible = true
+                toFront()
+            }
+        }
+        try {
+            await("WebKit should be mounted") { swing { panel(window) != null } }
+            val host = swing { requireNotNull(panel(window)) }
+            await("The first passage must be ready") { fx { (host.scene?.root as? WebView)?.opacity == 1.0 } }
+            val frame = swing { host.bounds }
+            fun click(label: String) {
+                var names = listOf<String>()
+                try {
+                    await("Expected an accessible $label action on the book") {
+                        swing {
+                            val controls = nodes(window)
+                            names = controls.flatMap { listOfNotNull(it.accessibleName, it.accessibleDescription) }
+                            controls.firstOrNull {
+                                (it.accessibleName == label || label in it.accessibleDescription.orEmpty().split(", ")) &&
+                                    (it.accessibleAction?.accessibleActionCount ?: 0) > 0
+                            }
+                                ?.accessibleAction?.doAccessibleAction(0) == true
+                        }
+                    }
+                } catch (failure: AssertionError) {
+                    throw AssertionError("$label was unavailable in $names", failure)
+                }
+            }
+            click("Show reading controls")
+            click("Reading appearance")
+            click("Sepia")
+            click("Increase text size")
+            await("A larger sepia page should be persisted") {
+                settings.readerAppearance().let { it.fontSize == 21 && it.theme == "Sepia" }
+            }
+            await("Actual WebKit content should use sepia paper") {
+                fx { (host.scene.root as WebView).engine.executeScript(
+                    "getComputedStyle(document.body).backgroundColor === 'rgb(244, 236, 219)'"
+                ) == true }
+            }
+            click("More appearance options")
+            click("One page")
+            await("The layout must be persisted") { settings.readerAppearance().layout == ReaderLayout.PAGE }
+            click("Reset appearance")
+            click("Done")
+            await("Reset must restore the system theme and scrolling") {
+                settings.readerAppearance().let { it.layout == ReaderLayout.SCROLL && it.fontSize == 20 && it.theme == "System" }
+            }
+            assertEquals("#123456", settings.readerAppearance().customBackground)
+            assertEquals("The navigator should never resize", frame, swing { host.bounds })
+            click("Hide reading controls")
+            await("A compact progress strip should include reading time") {
+                swing { nodes(window).any { "Reading time" in it.accessibleDescription.orEmpty().split(", ") } }
+            }
+            if (swing { window.isFocused }) {
+                clock.addAndGet(5_000L)
+                await("A focused book must count time") { swing { timer.elapsed(book.id.value) == 17_000L } }
+            }
+        } finally { swing { window.dispose() } }
+        await("Closing must save active time") { elapsed.get() == 12_000L + clock.get() }
     }
 
     @Test fun controlFFindsTheLastLineAndBackReturnsToTheFirstPage() {

@@ -4,6 +4,37 @@ import io.github.haige120.cloudreader.core.model.BookRecord
 
 enum class AppDestination(val label: String) { LIBRARY("Library"), ASSISTANT("Ask AI"), SETTINGS("Settings") }
 
+enum class ShelfOrder(val label: String) {
+    DEFAULT("Default"), TITLE("Title"), AUTHOR("Author"), RECENT("Last opened");
+
+    companion object {
+        fun fromPreference(value: String?) = entries.firstOrNull { it.name == value } ?: DEFAULT
+    }
+}
+
+// Compare digit runs by magnitude, so Part 2 sorts before Part 10 in every locale.
+private val naturalParts = Regex("[0-9]+|[^0-9]+")
+private fun List<BookRecord>.byName(name: (BookRecord) -> String?): List<BookRecord> {
+    val collator = java.text.Collator.getInstance().apply { strength = java.text.Collator.SECONDARY }
+    val keys = associateWith { book -> name(book)?.let { naturalParts.findAll(it).map { match -> match.value }.toList() } }
+    return sortedWith { left, right ->
+        val a = keys[left]
+        val b = keys[right]
+        if (a == null || b == null) return@sortedWith compareValues(a == null, b == null)
+        for (i in 0 until minOf(a.size, b.size)) {
+            val x = a[i]
+            val y = b[i]
+            val result = if (x[0] in '0'..'9' && y[0] in '0'..'9') {
+                val m = x.trimStart('0')
+                val n = y.trimStart('0')
+                if (m.length != n.length) m.length.compareTo(n.length) else m.compareTo(n)
+            } else collator.compare(x, y)
+            if (result != 0) return@sortedWith result
+        }
+        a.size.compareTo(b.size)
+    }
+}
+
 enum class ShelfFilter(val label: String) {
     ALL("All"), FAVORITES("Favorites"), READING("Reading"), FINISHED("Finished");
 
@@ -28,11 +59,12 @@ data class LibraryPresentation(
     val favoritesOnly: Boolean = false,
     val filter: ShelfFilter = if (favoritesOnly) ShelfFilter.FAVORITES else ShelfFilter.ALL,
     val details: Map<String, ShelfDetails> = emptyMap(),
+    val order: ShelfOrder = ShelfOrder.DEFAULT,
 ) {
     private val terms = query.folded().split(Regex("""[\s\p{Z}]+""")).filter(String::isNotEmpty)
     val ordered = books.sortedWith(compareByDescending<BookRecord> { it.addedAt }.thenBy { it.id })
-    val continuing = ordered.filter { it.lastOpenedAt != null }.maxByOrNull { it.lastOpenedAt!! }
-    fun author(book: BookRecord) = book.author?.takeIf(String::isNotBlank) ?: details[book.id]?.author
+    val continuing = ordered.filter { it.lastOpenedAt != null && it.progress < 1.0 }.maxByOrNull { it.lastOpenedAt!! }
+    fun author(book: BookRecord) = book.author?.takeIf(String::isNotBlank) ?: details[book.id]?.author?.takeIf(String::isNotBlank)
     fun percentage(book: BookRecord) = if (book.format == "epub" && book.progress > 0 && book.progress < 1)
         details[book.id]?.map?.display(book.progress) else book.progress
 
@@ -42,7 +74,15 @@ data class LibraryPresentation(
         val title = book.title.folded()
         val author = author(book).orEmpty().folded()
         terms.all { title.contains(it) || author.contains(it) }
-    }.let { if (filter == ShelfFilter.READING) it.sortedByDescending(BookRecord::lastOpenedAt) else it }
+    }.let { matches ->
+        val defaults = if (filter == ShelfFilter.READING) matches.sortedByDescending(BookRecord::lastOpenedAt) else matches
+        when (order) {
+            ShelfOrder.DEFAULT -> defaults
+            ShelfOrder.TITLE -> defaults.byName(BookRecord::title)
+            ShelfOrder.AUTHOR -> defaults.byName(::author)
+            ShelfOrder.RECENT -> defaults.sortedByDescending(BookRecord::lastOpenedAt)
+        }
+    }
 }
 
 /** Page turns follow the measured viewport. A portable fraction can lie inside a one-page chapter. */

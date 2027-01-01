@@ -4,6 +4,8 @@ import io.github.haige120.cloudreader.core.reader.*
 import io.github.haige120.cloudreader.core.agent.AgentConnection
 import io.github.haige120.cloudreader.core.agent.AgentState
 import io.github.haige120.cloudreader.core.application.AppDestination
+import io.github.haige120.cloudreader.core.application.ReadingTimer
+import io.github.haige120.cloudreader.ui.SettingsPage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -91,11 +93,7 @@ internal object PackagedRuntimeCheck {
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(25)
             while(System.nanoTime()<deadline){
                 SwingUtilities.invokeAndWait{
-                    fun collect(accessible:javax.accessibility.Accessible):String{
-                        val context=accessible.accessibleContext?:return ""
-                        return context.accessibleName.orEmpty()+" "+(0 until context.accessibleChildrenCount).joinToString(" "){index->context.getAccessibleChild(index)?.let(::collect).orEmpty()}
-                    }
-                    names.set(collect(frame!!))
+                    names.set(accessibleText(frame!!))
                 }
                 if(names.get().contains("The Open Shelf")&&names.get().contains("Settings"))break
                 Thread.sleep(50)
@@ -173,12 +171,13 @@ internal object PackagedRuntimeCheck {
                     }
                 }
             } ?: false
+            verifyReaderControls(root, repository.books().single(), output)
             // Render the real settings screen in both palettes, not a mockup or a color-only test.
             listOf(false,true).forEach{dark->
                 SwingUtilities.invokeAndWait{
                     frame!!.contentPane.removeAll()
                     val panel=androidx.compose.ui.awt.ComposePanel().apply{
-                        setContent{CloudReaderDesktopApp(repository,SwingFilePicker(),root.resolve("library"),initialDestination=AppDestination.SETTINGS,darkTheme=dark)}
+                        setContent{CloudReaderDesktopApp(repository,SwingFilePicker(),root.resolve("library"),initialDestination=AppDestination.SETTINGS,darkTheme=dark,initialSettingsPage=SettingsPage.STORAGE)}
                     }
                     frame!!.add(panel);frame!!.validate()
                 }
@@ -197,7 +196,7 @@ internal object PackagedRuntimeCheck {
                     javax.imageio.ImageIO.write(robot.createScreenCapture(bounds.get()),"png",output.resolve(if(dark)"packaged-settings-dark.png"else"packaged-settings-light.png").toFile())
                 }
             }
-            Files.writeString(output.resolve("runtime-check.json"),"""{"pdfRender":true,"webkitLoad":true,"webkitPageTurn":true,"sharedLibraryUI":true,"lightSettingsUI":true,"darkSettingsUI":true,"isolatedLibrary":true,"agentControl":$agentChecked,"googleDefaultsConfigured":$googleConfigured,"googleDefaultsSHA256":"$googleFingerprint"}""")
+            Files.writeString(output.resolve("runtime-check.json"),"""{"pdfRender":true,"webkitLoad":true,"webkitPageTurn":true,"sharedLibraryUI":true,"readingControls":true,"lightSettingsUI":true,"darkSettingsUI":true,"isolatedLibrary":true,"agentControl":$agentChecked,"googleDefaultsConfigured":$googleConfigured,"googleDefaultsSHA256":"$googleFingerprint"}""")
         }finally{
             SwingUtilities.invokeAndWait{host?.close();frame?.dispose()}
             root.toFile().deleteRecursively()
@@ -225,8 +224,74 @@ internal object PackagedRuntimeCheck {
         return visible
     }
 
+    /** Exercise the layered controls in the packaged JVM, including the heavy X11 reader peer. */
+    private fun verifyReaderControls(root: Path, book: BookRecord, output: Path) {
+        val settings = DesktopSettings(root.resolve("reader-check.properties"))
+        val secrets = DesktopSecrets(root, settings)
+        val timer = ReadingTimer({ 0L }, { _, _ -> })
+        val robot = if (System.getenv("CI") == "true") java.awt.Robot() else null
+        lateinit var window: androidx.compose.ui.awt.ComposeWindow
+        SwingUtilities.invokeAndWait {
+            window = androidx.compose.ui.awt.ComposeWindow().apply {
+                title = "CloudReader"
+                val screen = graphicsConfiguration.bounds
+                setBounds(screen.x + 12, screen.y + 12, minOf(960, screen.width - 24), minOf(770, screen.height - 48))
+                setContent {
+                    DesktopReader(book, root.resolve("reader-check"), settings, secrets, false, {}, { _, _ -> },
+                        { _, _ -> }, timer = timer)
+                }
+                isVisible = true
+                toFront()
+            }
+        }
+        fun accessibleAction(view: javax.accessibility.Accessible, label: String): javax.accessibility.AccessibleAction? {
+            val context = view.accessibleContext ?: return null
+            if (context.accessibleName == label || label in context.accessibleDescription.orEmpty().split(", ")) {
+                context.accessibleAction?.takeIf { it.accessibleActionCount > 0 }?.let { return it }
+            }
+            return (0 until context.accessibleChildrenCount).firstNotNullOfOrNull { i ->
+                context.getAccessibleChild(i)?.let { accessibleAction(it, label) }
+            }
+        }
+        fun expect(label: String, test: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (System.nanoTime() < deadline) {
+                var result = false
+                SwingUtilities.invokeAndWait { result = test() }
+                if (result) return
+                Thread.sleep(80)
+            }
+            error("Packaged reader could not verify $label")
+        }
+        fun click(label: String) = expect(label) { accessibleAction(window, label)?.doAccessibleAction(0) == true }
+        fun capture(name: String) {
+            if (robot == null) return
+            robot.waitForIdle()
+            Thread.sleep(400)
+            check(captureReader(window, robot, output.resolve(name))) { "The reading page was obscured in $name" }
+        }
+        try {
+            expect("time and progress") { accessibleText(window).contains("Reading time") }
+            click("Show reading controls")
+            click("Reading appearance")
+            click("Sepia")
+            click("Increase text size")
+            expect("paper and text size") { settings.readerAppearance().let { it.theme == "Sepia" && it.fontSize == 21 } }
+            capture("packaged-appearance.png")
+            click("More appearance options")
+            expect("additional options") { accessibleText(window).contains("Reset appearance") }
+            capture("packaged-appearance-more.png")
+            click("Reset appearance")
+            click("Done")
+            expect("original controls") { accessibleText(window).contains("Hide reading controls") }
+            check(settings.readerAppearance().let { it.theme == "System" && it.fontSize == 20 })
+        } finally {
+            SwingUtilities.invokeAndWait { window.dispose() }
+        }
+    }
+
     private fun accessibleText(accessible:javax.accessibility.Accessible):String{
         val context=accessible.accessibleContext?:return ""
-        return context.accessibleName.orEmpty()+" "+(0 until context.accessibleChildrenCount).joinToString(" "){index->context.getAccessibleChild(index)?.let(::accessibleText).orEmpty()}
+        return context.accessibleName.orEmpty()+" "+context.accessibleDescription.orEmpty()+" "+(0 until context.accessibleChildrenCount).joinToString(" "){index->context.getAccessibleChild(index)?.let(::accessibleText).orEmpty()}
     }
 }

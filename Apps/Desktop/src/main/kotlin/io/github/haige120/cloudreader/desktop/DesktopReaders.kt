@@ -34,7 +34,8 @@ import javax.swing.*
 @Composable
 fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secrets: DesktopSecrets, appDark: Boolean, onClose: () -> Unit,
     onPosition: (Double,String) -> Unit, onAsk: (String, String) -> Unit, onFavorite: (Boolean) -> Unit = {},
-    onAnchor: (Double, String) -> Unit = { _, _ -> }) = key(book.id) {
+    onAnchor: (Double, String) -> Unit = { _, _ -> },
+    timer: ReadingTimer? = null) = key(book.id) {
     val fixed = book.format == BookFormat.PDF || book.format == BookFormat.CBZ
     var translation by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -49,6 +50,20 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
     var openError by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableDoubleStateOf(book.progress.takeIf(Double::isFinite)?.coerceIn(0.0,1.0) ?: 0.0) }
     var host by remember { mutableStateOf<DesktopReaderHost?>(null) }
+    var ready by remember { mutableStateOf(false) }
+    val time = remember(timer) { timer?.Session(book.id.value) }
+    val reading = ready && host != null && openError == null && androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    DisposableEffect(time) { onDispose { time?.close() } }
+    DisposableEffect(time, reading) {
+        if (reading) time?.resume()
+        onDispose { if (reading) time?.pause() }
+    }
+    LaunchedEffect(time, reading) {
+        if (reading && time != null) while (true) {
+            kotlinx.coroutines.delay(ReadingTimer.CHECKPOINT_MS)
+            time.checkpoint()
+        }
+    }
     val resolved = appearance.resolveSystem(appDark)
     val paper = ComposeColor(Color.decode(resolved.paperColor()).rgb)
     val ink = ComposeColor(Color.decode(resolved.inkColor()).rgb)
@@ -96,7 +111,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
         ReaderActions(toggle = { controls = !controls }, checkpoint = { fraction, location ->
             progress = fraction
             latestPosition(fraction, location)
-        }, anchor = { value, location -> latestAnchor(value, location) }, navigation = { turns = it },
+        }, anchor = { value, location -> latestAnchor(value, location) }, navigation = { turns = it; ready = true },
             ask = { text, nearby -> latestAsk(text, nearby) },
             translate = { overlay?.clear(); translation = ReaderTranslation.englishWord(it) ?: it.trim() },
             highlight = overlay?.let { layer ->
@@ -145,28 +160,34 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                             } else reader.close()
                         }.onFailure { if (active) openError = it.message ?: "Couldn’t start the reader." }
                     }
-                    onDispose { active = false; host?.close(); host = null }
+                    onDispose { active = false; ready = false; host?.close(); host = null }
                 }
                 val reader = host
                 if (reader == null) {
                     CircularProgressIndicator()
                 } else {
                     val finder = reader.find
-                    if (finder != null) {
-                        FindInBookDialog(finder)
-                        DisposableEffect(finder) {
-                            val keys = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
-                            val shortcut = java.awt.KeyEventDispatcher { event ->
-                                if (event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
-                                    event.keyCode == java.awt.event.KeyEvent.VK_F && (event.isControlDown || event.isMetaDown) &&
-                                    reader.component.isShowing && SwingUtilities.getWindowAncestor(reader.component)?.isActive == true) {
+                    if (finder != null) FindInBookDialog(finder)
+                    DisposableEffect(reader, finder) {
+                        val keys = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                        val shortcut = java.awt.KeyEventDispatcher { event ->
+                            when {
+                                event.id != java.awt.event.KeyEvent.KEY_PRESSED || !reader.component.isShowing ||
+                                    SwingUtilities.getWindowAncestor(reader.component)?.isActive != true -> false
+                                appearanceOpen && event.keyCode == java.awt.event.KeyEvent.VK_ESCAPE -> {
+                                    appearanceOpen = false
+                                    true
+                                }
+                                !appearanceOpen && finder != null && event.keyCode == java.awt.event.KeyEvent.VK_F &&
+                                    (event.isControlDown || event.isMetaDown) -> {
                                     finder.open()
                                     true
-                                } else false
+                                }
+                                else -> false
                             }
-                            keys.addKeyEventDispatcher(shortcut)
-                            onDispose { keys.removeKeyEventDispatcher(shortcut) }
                         }
+                        keys.addKeyEventDispatcher(shortcut)
+                        onDispose { keys.removeKeyEventDispatcher(shortcut) }
                     }
                     val displayProgress = publication.progressMap?.display(progress) ?: progress
                     val header = rememberUpdatedState<@Composable () -> Unit> {
@@ -183,7 +204,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                     }
                     val footer = rememberUpdatedState<@Composable () -> Unit> {
                         MaterialTheme(colorScheme = chrome) {
-                            if (!controls) CompactReadingProgress(displayProgress) { controls = true }
+                            if (!controls) CompactReadingProgress(displayProgress, time.takeIf { ready }) { controls = true }
                             else ReaderNavigation(displayProgress, status.substringAfterLast(" · "), reader::previous, reader::next,
                                 onSeek = { value ->
                                     finder?.dismiss()
@@ -193,15 +214,28 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                                 extra = when {
                                     fixed -> { { ZoomControls(reader) } }
                                     reader is ReflowDesktopHost && publication.chapters.size > 1 -> { {
-                                        ChapterControls(reader, chapter, publication.chapters) { chaptersOpen = true }
+                                        ChapterControls(chapter, publication.chapters.size, publication.chapters[chapter].title,
+                                            { reader.openChapter(it) }) { chaptersOpen = true }
                                     } }
                                     else -> null
                                 })
                         }
                     }
+                    val options = rememberUpdatedState<@Composable () -> Unit> {
+                        if (appearanceOpen) AppearancePanel(appearance, { _, next ->
+                            if (appearance != next) {
+                                settings.save(mapOf(
+                                    "reader.fontSize" to next.fontSize.toString(), "reader.fontFamily" to next.family,
+                                    "reader.theme" to next.theme, "reader.layout" to next.layout.name,
+                                    "reader.customBackground" to next.customBackground, "reader.customForeground" to next.customForeground,
+                                ))
+                                appearance = next
+                            }
+                        }, showTypography = !fixed, pdf = book.format == BookFormat.PDF, paper = paper) { appearanceOpen = false }
+                    }
                     SwingPanel(factory = {
                         val surface = ReaderSurface(overlay?.attach(reader.component) ?: reader.component,
-                            fixed || publication.chapters.size > 1, { header.value() }, { footer.value() })
+                            fixed || publication.chapters.size > 1, { header.value() }, { footer.value() }, { options.value() })
                         // On X11 a lightweight reader can be painted behind the Compose canvas.
                         // A native peer keeps WebKit, selection and the progress strip together.
                         if (System.getProperty("os.name") == "Linux") LinuxReaderPanel(surface) else surface
@@ -209,7 +243,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
                         reader.appearance(resolved)
                         overlay?.theme(paper.luminance() < .179f)
                         val surface = if (it is LinuxReaderPanel) it.surface else it as ReaderSurface
-                        surface.update(controls || finder?.active == true, Color.decode(resolved.paperColor()))
+                        surface.update(controls || finder?.active == true, appearanceOpen, Color.decode(resolved.paperColor()))
                     }, background = paper)
                 }
             }
@@ -238,10 +272,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
         }, confirmButton = { TextButton(onClick = { note = null }) { Text("Close") } })
     }
     translation?.let { DesktopWordTranslation(it, settings, secrets) { translation = null } }
-    if (appearanceOpen) AppearanceDialog(appearance, { next ->
-        appearance = next
-        settings.save(mapOf("reader.fontSize" to next.fontSize.toString(), "reader.fontFamily" to next.family, "reader.theme" to next.theme, "reader.layout" to next.layout.name,"reader.customBackground" to next.customBackground,"reader.customForeground" to next.customForeground))
-    }, showTypography = !fixed) { appearanceOpen = false }
+
 }
 
 /**
@@ -252,7 +283,7 @@ fun DesktopReader(book: BookRecord, cache: Path, settings: DesktopSettings, secr
 @OptIn(ExperimentalComposeUiApi::class)
 private class ReaderSurface(
     private val reader: JComponent, private val hasExtraRow: Boolean,
-    header: @Composable () -> Unit, footer: @Composable () -> Unit,
+    header: @Composable () -> Unit, footer: @Composable () -> Unit, options: @Composable () -> Unit,
 ) : JLayeredPane() {
     private fun panel(content: @Composable () -> Unit) = ComposePanel(renderSettings = RenderSettings.SwingGraphics()).apply {
         isOpaque = false
@@ -261,6 +292,10 @@ private class ReaderSurface(
     }
     private val top = panel(header)
     private val bottom = panel(footer)
+    private val appearance = panel(options).apply {
+        isRequestFocusEnabled = true
+        isVisible = false
+    }
 
     init {
         add(reader)
@@ -268,35 +303,32 @@ private class ReaderSurface(
         setLayer(bottom, PALETTE_LAYER)
         add(top)
         add(bottom)
+        setLayer(appearance, MODAL_LAYER)
+        add(appearance)
         isOpaque = true
     }
 
-    fun update(expanded: Boolean, paper: Color) {
+    fun update(expanded: Boolean, editing: Boolean, paper: Color) {
         background = paper
-        top.isVisible = expanded
+        top.isVisible = expanded && !editing
+        bottom.isVisible = !editing
+        if (appearance.isVisible != editing) {
+            appearance.isVisible = editing
+            if (editing) appearance.requestFocusInWindow() else reader.requestFocusInWindow()
+        }
         revalidate()
         repaint()
     }
 
     override fun doLayout() {
         reader.setBounds(0, 0, width, (height - 24).coerceAtLeast(0))
+        appearance.setBounds(0, 0, width, height)
         val topWidth = minOf(width, 704)
         top.setBounds((width - topWidth) / 2, 0, topWidth, 56)
         val bottomWidth = if (top.isVisible) minOf(width, 604) else width
         val bottomHeight = if (!top.isVisible) 24 else if (hasExtraRow) 114 else 66
         bottom.setBounds((width - bottomWidth) / 2, height - bottomHeight, bottomWidth, bottomHeight)
     }
-}
-
-@Composable
-private fun RowScope.ChapterControls(reader: ReflowDesktopHost, chapter: Int, chapters: List<PublicationChapter>, showChapters: () -> Unit) {
-    IconButton(onClick = { reader.openChapter(chapter - 1) }, enabled = chapter > 0,
-        modifier = Modifier.semantics { contentDescription = "Previous chapter" }) { Text("«") }
-    TextButton(onClick = showChapters, modifier = Modifier.weight(1f).semantics { contentDescription = "Contents" }) {
-        Text("${chapter + 1}/${chapters.size} · ${chapters[chapter].title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-    IconButton(onClick = { reader.openChapter(chapter + 1) }, enabled = chapter < chapters.lastIndex,
-        modifier = Modifier.semantics { contentDescription = "Next chapter" }) { Text("»") }
 }
 
 @Composable

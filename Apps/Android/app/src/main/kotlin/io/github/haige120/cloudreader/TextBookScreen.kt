@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.luminance
+import io.github.haige120.cloudreader.ui.AppearancePanel
 import io.github.haige120.cloudreader.ui.CompactReadingProgress
 import io.github.haige120.cloudreader.ui.FindInBookDialog
 import io.github.haige120.cloudreader.ui.FindInBookState
@@ -32,9 +33,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.core.view.doOnLayout
 import androidx.core.view.WindowCompat
@@ -45,27 +43,16 @@ import android.view.MenuItem
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -75,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -96,7 +84,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.haige120.cloudreader.domain.BookRecord
-import io.github.haige120.cloudreader.data.toDomain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -108,25 +95,23 @@ private class ReaderViewState(var textSize: Float, var font: String, var restori
 
 @Composable
 fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, onAsk: (String, String?) -> Unit) {
-    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var edition by remember(book.id) { mutableStateOf<String?>(null) }
     var contents by remember(book.id) { mutableStateOf<String?>(null) }
     var error by remember(book.id) { mutableStateOf<String?>(null) }
     var loadAttempt by remember(book.id) { mutableIntStateOf(0) }
     val favorite by remember(book.id) { app.readerFavorite(book) }.collectAsState(book.isBookmarked)
-    val fontSizeSetting by app.preferences.observe("reader.fontSize", "20").collectAsState(initial = "20")
-    val fontSetting by app.preferences.observe("reader.font", "serif").collectAsState(initial = "serif")
-    val themeSetting by app.preferences.observe("reader.theme", "system").collectAsState(initial = "system")
-    val customBackground by app.preferences.observe("reader.customBackground", "#F8F4EB").collectAsState(initial = "#F8F4EB")
-    val customForeground by app.preferences.observe("reader.customForeground", "#292621").collectAsState(initial = "#292621")
-    val layoutSetting by app.preferences.observe("reader.layout", "scroll").collectAsState(initial = "scroll")
-    val fontSize = fontSizeSetting.toFloatOrNull()?.coerceIn(14f, 38f) ?: 20f
+    val style by remember(app) {
+        app.preferences.observe(EpubReaderAppearance.SETTING_KEYS.toSet() + setOf("reader.layout", "app.appearance"))
+    }.collectAsState(initial = emptyMap())
+    val appearance = remember(style) {
+        EpubReaderAppearance.fromSettings(style + (EpubReaderAppearance.LAYOUT_KEY to (style["reader.layout"] ?: "scroll")))
+    }
     val readerSession = remember(book.id) {
         app.sessions.create(book)
     }
     fun flushProgress() { app.applicationScope.launch { readerSession.flush() } }
-    var currentProgress by rememberSaveable(book.id) { mutableStateOf(book.progress) }
+    var currentProgress by rememberSaveable(book.id) { mutableDoubleStateOf(book.progress) }
     var location by rememberSaveable(book.id) { mutableStateOf(book.localLocation) }
 
     DisposableEffect(lifecycleOwner, book.id) {
@@ -163,6 +148,7 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
         bookId = book.id,
         title = book.title,
         contents = displayText,
+        readingTime = rememberReadingTime(app.readingTime.timer, book.id, contents != null && error == null),
         error = error,
         progress = currentProgress,
         initialProgress = currentProgress,
@@ -173,9 +159,10 @@ fun TextBookScreen(app: CloudReaderApp, book: BookRecord, onClose: () -> Unit, o
         isFavorite = favorite,
         onToggleFavorite = { app.applicationScope.launch { app.library.bookmark(book) } },
         onRetry = { loadAttempt++ },
-        appearance = TextReaderAppearance(fontSize, fontSetting, themeSetting, customBackground, customForeground, layoutSetting),
-        appTheme = remember(app) { app.preferences.observe("app.appearance", "system") }.collectAsState(initial = "system").value,
-        onSettingChanged = { key, value -> scope.launch { app.preferences.set(key, value) } },
+        appearance = TextReaderAppearance(appearance.fontSize.toFloat(), appearance.font, appearance.theme,
+            appearance.customBackground, appearance.customForeground, appearance.layout),
+        appTheme = style["app.appearance"] ?: "system",
+        onSettingsChanged = app::saveReadingPreferences,
         onPosition = { fraction, displayPosition, y ->
             val offset = (displayPosition - titlePrefix.length).coerceAtLeast(0)
             currentProgress = fraction
@@ -204,7 +191,6 @@ internal data class TextReaderAppearance(
 )
 
 // This content boundary also lets reader interactions be verified without opening a real library.
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TextReaderContent(
     bookId: String,
@@ -222,9 +208,10 @@ internal fun TextReaderContent(
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
-    onSettingChanged: (String, String) -> Unit,
+    onSettingsChanged: (Map<String, String>) -> Unit,
     onProgress: (Double, Int) -> Unit = { _, _ -> },
     onPosition: (Double, Int, Double) -> Unit = { value, offset, _ -> onProgress(value, offset) },
+    readingTime: io.github.haige120.cloudreader.core.application.ReadingTimer.Session? = null,
     onClose: () -> Unit,
     onAsk: (String) -> Unit,
 ) {
@@ -239,8 +226,9 @@ internal fun TextReaderContent(
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val palette = EpubReaderAppearance(theme = appearance.theme, customBackground = appearance.customBackground,
-        customForeground = appearance.customForeground).palette(systemDark)
+    val style = EpubReaderAppearance(appearance.theme, appearance.font, appearance.fontSize.toInt(),
+        appearance.layout, appearance.customBackground, appearance.customForeground)
+    val palette = style.palette(systemDark)
     val paper = Color(palette.background)
     val ink = Color(palette.foreground)
     val currentToggle by rememberUpdatedState { controlsVisible = !controlsVisible }
@@ -272,7 +260,13 @@ internal fun TextReaderContent(
         activity?.openBookSearch = finder?.let { it::open }
         onDispose { activity?.openBookSearch = null }
     }
-    BackHandler { if (finder?.active == true) finder.back() else onClose() }
+    BackHandler {
+        when {
+            appearanceVisible -> appearanceVisible = false
+            finder?.active == true -> finder.back()
+            else -> onClose()
+        }
+    }
     ReaderSystemBars(paper)
 
     MaterialTheme(colorScheme = cloudReaderColorScheme(paper.luminance() < .179f).copy(surface = paper, onSurface = ink)) {
@@ -282,7 +276,7 @@ internal fun TextReaderContent(
                     when {
                         contents != null && appearance.layout in listOf("single", "facing") -> FacingTextPages(
                             text = contents, offset = facingOffset, fontSize = appearance.fontSize, font = appearance.font, palette = palette,
-                            facing = appearance.layout == "facing", controlsVisible = controlsVisible,
+                            facing = appearance.layout == "facing", controlsVisible = controlsVisible && !appearanceVisible,
                             onPageChanged = { fraction, offset -> record(fraction, offset, 0.0) },
                             match = match, jump = jump, onSeekStart = { finder?.dismiss() },
                             onAsk = { currentAsk(it) },
@@ -291,7 +285,7 @@ internal fun TextReaderContent(
                         contents != null -> SingleScrollText(
                             text = contents, initialOffset = initialOffset, fontSize = appearance.fontSize, font = appearance.font, palette = palette,
                             initialProgress = initialProgress,
-                            controlsVisible = controlsVisible, progress = progress,
+                            controlsVisible = controlsVisible && !appearanceVisible, progress = progress,
                             onScroll = { fraction, offset, y -> record(fraction, offset, y) },
                             initialY = initialY, match = match, jump = jump, onSeekStart = { finder?.dismiss() },
                             onAsk = { currentAsk(it) },
@@ -305,64 +299,18 @@ internal fun TextReaderContent(
                     }
                 }
                 if (finder != null) FindInBookDialog(finder)
-                if (finder?.active == true) MatchBar(finder)
+                if (appearanceVisible) {
+                    val value = style.panelValue()
+                    AppearancePanel(value, { before, next -> onSettingsChanged(next.changesFrom(before, "reader.layout")) }) {
+                        appearanceVisible = false
+                    }
+                } else if (finder?.active == true) MatchBar(finder)
                 else if (controlsVisible || error != null) {
                     ReaderHeader(title, isFavorite, onClose, { onAsk("") }, onToggleFavorite,
                         { appearanceVisible = true }, { controlsVisible = false }, onFind = finder?.let { it::open })
                 } else if (contents != null) {
                     Box(Modifier.align(Alignment.BottomCenter)) {
-                        CompactReadingProgress(progress) { controlsVisible = true }
-                    }
-                }
-            }
-        }
-        if (appearanceVisible) {
-            ModalBottomSheet(onDismissRequest = { appearanceVisible = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Reading appearance", style = MaterialTheme.typography.titleLarge)
-                        TextButton(onClick = { appearanceVisible = false }) { Text("Done") }
-                    }
-                    Text("Page layout", style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = appearance.layout == "scroll", onClick = { onSettingChanged("reader.layout", "scroll") }, label = { Text("Scrolling") })
-                        FilterChip(selected = appearance.layout == "single", onClick = { onSettingChanged("reader.layout", "single") }, label = { Text("One page") })
-                        FilterChip(selected = appearance.layout == "facing", onClick = { onSettingChanged("reader.layout", "facing") }, label = { Text("Facing pages") })
-                    }
-                    Text("Pages turn horizontally, with two pages on wide screens.", style = MaterialTheme.typography.bodySmall)
-                    Text("Page color", style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        listOf("system", "light", "sepia", "dark", "custom").forEach { theme ->
-                            FilterChip(selected = appearance.theme == theme, onClick = { onSettingChanged("reader.theme", theme) }, label = { Text(theme.replaceFirstChar(Char::uppercase)) })
-                        }
-                    }
-                    if (appearance.theme == "custom") {
-                        Text("Paper", style = MaterialTheme.typography.labelMedium)
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            listOf("#F8F4EB", "#FFFEF8", "#E6E8D8", "#F2DEC2", "#232322").forEach { value ->
-                                ColorChoice(value, appearance.customBackground == value) { onSettingChanged("reader.customBackground", value) }
-                            }
-                        }
-                        Text("Ink", style = MaterialTheme.typography.labelMedium)
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            listOf("#292621", "#3C332A", "#1D3A2A", "#F2EFE8", "#FFFFFF").forEach { value ->
-                                ColorChoice(value, appearance.customForeground == value) { onSettingChanged("reader.customForeground", value) }
-                            }
-                        }
-                    }
-                    Text("Typography", style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("serif" to "Serif", "sans" to "Sans", "mono" to "Mono").forEach { (value, label) ->
-                            FilterChip(selected = appearance.font == value, onClick = { onSettingChanged("reader.font", value) }, label = { Text(label) })
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Text size", style = MaterialTheme.typography.bodyMedium)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { onSettingChanged("reader.fontSize", (appearance.fontSize - 1f).coerceAtLeast(14f).toInt().toString()) }) { Icon(Icons.Filled.Remove, "Smaller text") }
-                            Text("${appearance.fontSize.toInt()} pt")
-                            IconButton(onClick = { onSettingChanged("reader.fontSize", (appearance.fontSize + 1f).coerceAtMost(38f).toInt().toString()) }) { Icon(Icons.Filled.Add, "Larger text") }
-                        }
+                        CompactReadingProgress(progress, readingTime) { controlsVisible = true }
                     }
                 }
             }
@@ -631,16 +579,6 @@ internal fun pageStartOffsets(text: String, targetSize: Int): List<Int> {
     }
     starts.removeAt(starts.lastIndex)
     return starts
-}
-
-@Composable
-private fun ColorChoice(value: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(selected = selected, onClick = onClick, label = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(Modifier.size(16.dp).background(Color(android.graphics.Color.parseColor(value)), RoundedCornerShape(50)))
-            Text(value.removePrefix("#"), style = MaterialTheme.typography.labelSmall)
-        }
-    })
 }
 
 /** The same native selection behavior applies to the scrolling, single and facing readers. */

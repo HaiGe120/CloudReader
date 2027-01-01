@@ -24,25 +24,26 @@ CloudReader is an open-source reader for your DRM-free books and comics. Read of
 | --- | --- |
 | iPhone and iPad (iOS or iPadOS 26+) | [App Store](https://apps.apple.com/app/id6825674209) |
 | Mac (macOS 15+) | [Mac App Store](https://apps.apple.com/app/id6825674416) |
-| Android 12+ (API 31) | [1.3.0 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-android-debug.apk) (debug signed) |
-| Windows 10 or 11 x64 | [1.3.0 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-windows.msi) (unsigned) |
-| Linux (Debian 12 amd64) | [1.3.0 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-linux.deb) |
+| Android 12+ (API 31) | [1.3.1 preview APK](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/CloudReader-1.3.1-android-debug.apk) (debug signed) |
+| Windows 10 or 11 x64 | [1.3.1 preview MSI](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/CloudReader-1.3.1-windows.msi) (unsigned) |
+| Linux (Debian 12 amd64) | [1.3.1 preview DEB](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/CloudReader-1.3.1-linux.deb) |
 
-[All three installers](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-all-platforms-preview.zip) · [Release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.0-unified-preview) · [SHA-256 checksums](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/SHA256SUMS) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
+[All three installers](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/CloudReader-1.3.1-all-platforms-preview.zip) · [Release notes](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview) · [SHA-256 checksums](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/SHA256SUMS) · [All releases](https://github.com/HaiGe120/CloudReader/releases)
 
-**Android upgrades.** Install this APK over a GitHub preview from 1.2.1 through 1.2.8 to keep your library. The 1.2.0 preview and the temporary 1.3.0 GitHub Actions test APK used different signing keys. If you use either, keep your existing installation and its data. You can’t upgrade those builds in place.
+**Android upgrades.** The release APK uses the same preview key as the public 1.3.0 and 1.2.1–1.2.8 releases. Install it over those versions to keep your library. The 1.2.0 preview and temporary GitHub Actions test APKs have different keys. If Android refuses an update, keep the existing installation and its data.
 
 ## What’s new in 1.3
 
-The [1.3.0 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.0-unified-preview) is available for **Android, Windows and Linux**.
+The [1.3.1 preview](https://github.com/HaiGe120/CloudReader/releases/tag/v1.3.1-unified-preview) is available for **Android, Windows and Linux**.
 
-- **Find a line you remember.** Search EPUB, FB2, TXT or a PDF with selectable text. Preview matches and step through them. Choose **Back** to return to where you started, or close the search bar to keep reading at the match.
-- **Find a book by its author.** Search by title or author, then narrow the shelf to **Favorites**, **Reading** or **Finished**. You can mark a book as finished from its menu.
-- **Keep your place.** Change the type size or rotate your screen and return to the same passage. EPUB progress now follows the amount of text in each chapter, so the cover no longer counts as a whole chapter.
-- **Ask about a selection.** Select a passage in an EPUB and choose **Ask AI**. Review the excerpt and decide whether to include it before sending.
-- **Sync your latest position.** Rename a book or add it to Favorites on one device without losing a newer reading position saved on another.
+- **Pick up where you left off.** The floating shortcut opens your latest unfinished book. Wide screens show a larger card beside the shelf.
+- **Organize your shelf.** Choose covers or a list, sort by title, author or last opened, and filter by Reading, Favorites or Finished.
+- **Adjust the page while you read.** Open **Aa** for fonts, size and paper presets. Choose **•••** for custom colors, page layouts or reset.
+- **Track reading time.** Each book has a timer that pauses when you switch apps. Time stays on this device. Android also offers an optional timer notification.
+- **Find a passage.** Search EPUB, FB2, TXT or a PDF with selectable text. Choose **Back** to return to the previous passage.
+- **Manage sync.** Open **Settings → Sync & Storage** to choose destinations, see the last sync and sync now.
 
-[1.3.0 source](https://github.com/HaiGe120/CloudReader/tree/v1.3.0-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/runs/53002560729)
+[1.3.1 source](https://github.com/HaiGe120/CloudReader/tree/v1.3.1-unified-preview) · [Build and test results](https://github.com/HaiGe120/CloudReader/actions/workflows/apps.yml?query=branch%3Acodex%2Freading-ui-1.3.1)
 
 ## Platform support
 
@@ -53,7 +54,7 @@ Read **EPUB, PDF, TXT, FB2 and CBZ** on all five platforms. The Mac app also rea
 
 Choose a theme, change the type size in reflowable books and use **Continue Reading** to reopen your most recent book. Tap or click the progress indicator to bring back the reader controls.
 
-On Android, Windows and Linux, use **Rename** on the featured book or open the **•••** menu on the shelf. Renaming keeps your reading position, favorites and original file. The shelf stays in import order. Android shows the embedded cover of an EPUB or FB2, the first image of a CBZ or the first page of a PDF.
+On Android, Windows and Linux, choose **Rename** in a book’s **•••** menu. Renaming keeps your reading position, favorites and original file. Choose **Default** in **View and sort** for import order. Android shows the embedded cover of an EPUB or FB2, the first image of a CBZ or the first page of a PDF.
 
 </details>
 
@@ -93,11 +94,11 @@ Sync one device at a time. Let the first finish before syncing the next so one d
 
 Ask a paired agent “What am I reading?” to get the title and your progress. Pairing shares library titles, book IDs, progress, last-opened times and revisions. The companion excludes book text, file paths and chats from its replies. You decide whether the agent can open a book or change your place during the session. Changes can sync to your other devices.
 
-[Download the companion](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.0-unified-preview/CloudReader-1.3.0-MCP.zip) and follow the [pairing guide](https://github.com/HaiGe120/CloudReader/blob/28699010a7e095df31848e3defb0ce16ae45b235/Tools/CloudReaderMCP/README.md). In CloudReader, open **Settings → Agent access → Set up MCP**.
+[Download the companion](https://github.com/HaiGe120/CloudReader/releases/download/v1.3.1-unified-preview/CloudReader-1.3.1-MCP.zip) and follow the [pairing guide](https://github.com/HaiGe120/CloudReader/blob/v1.3.1-unified-preview/Tools/CloudReaderMCP/README.md). In CloudReader, open **Settings → Agent access → Set up MCP**.
 
 ## Build from source
 
-The Apple apps share Swift models and sync code. Android uses Kotlin and Jetpack Compose. Windows and Linux share a Kotlin/JVM desktop app. To build the 1.3 Android, Windows or Linux preview, start with the [tested revision](https://github.com/HaiGe120/CloudReader/tree/28699010a7e095df31848e3defb0ce16ae45b235).
+The Apple apps share Swift models and sync code. Android uses Kotlin and Jetpack Compose. Windows and Linux share a Kotlin/JVM desktop app. To build the 1.3 Android, Windows or Linux preview, start with the [tested revision](https://github.com/HaiGe120/CloudReader/tree/v1.3.1-unified-preview).
 
 ### iOS and iPadOS
 

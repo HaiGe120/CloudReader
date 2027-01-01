@@ -1,5 +1,6 @@
 package io.github.haige120.cloudreader
 
+import io.github.haige120.cloudreader.ui.SettingsPage
 import io.github.haige120.cloudreader.ui.LibraryLayout
 import android.app.Activity
 import android.content.Intent
@@ -9,45 +10,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -64,7 +50,6 @@ import io.github.haige120.cloudreader.ai.AIProfile
 import io.github.haige120.cloudreader.domain.BookRecord
 import io.github.haige120.cloudreader.sync.OAuthConnector
 import io.github.haige120.cloudreader.sync.SyncTrigger
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
@@ -215,7 +200,7 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
             else -> { message = "${book.format.uppercase()} is stored in your library; its reader is not enabled." }
         }
     }
-    var readerGeneration by remember { mutableStateOf(0) }
+    var readerGeneration by remember { mutableIntStateOf(0) }
     LaunchedEffect(app.library) {
         app.library.positionChanges.collect { incoming ->
             if (readerContext?.book?.id == incoming.id && destination == MainDestination.LIBRARY) {
@@ -251,11 +236,21 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
         }
     }
 
-    val navigation by remember(app) { app.preferences.observe(LibraryLayout.NAVIGATION, "false") }
-        .collectAsStateWithLifecycle(initialValue = "false")
-    val continuing by remember(app) { app.preferences.observe(LibraryLayout.CONTINUE_READING, "false") }
-        .collectAsStateWithLifecycle(initialValue = "false")
-    val layout = LibraryLayout(navigation.toBoolean(), continuing.toBoolean())
+    val storedLayout by remember(app) { app.preferences.observe(LibraryLayout.keys) }
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
+    val layout = LibraryLayout.load(storedLayout::get)
+    val shelfState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.GENERAL) }
+    var searchRequest by remember { mutableIntStateOf(0) }
+    val onShelf = destination == MainDestination.LIBRARY && readerContext?.book?.format != "txt"
+    androidx.compose.runtime.DisposableEffect(activity, onShelf) {
+        if (onShelf) activity.openBookSearch = { searchRequest++ }
+        onDispose { activity.openBookSearch = null }
+    }
+    androidx.activity.compose.BackHandler(enabled = destination == MainDestination.SETTINGS) {
+        if (settingsPage == SettingsPage.GENERAL) destination = MainDestination.LIBRARY
+        else settingsPage = SettingsPage.GENERAL
+    }
     val appearance by app.preferences.observe("app.appearance", "system").collectAsState(initial = "system")
     val dark = when (appearance) {
         "dark" -> true
@@ -267,7 +262,7 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
             BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { rootWindowOffset = it.positionInWindow() }) {
                 val expanded = maxWidth >= 840.dp
-                val textBook = readerContext?.book?.takeIf { it.format == "txt" && destination != MainDestination.ASSISTANT }
+                val textBook = readerContext?.book?.takeIf { it.format == "txt" && destination == MainDestination.LIBRARY }
                 if (textBook != null) {
                     androidx.compose.runtime.key(readerGeneration, textBook.id) {
                         TextBookScreen(
@@ -282,14 +277,15 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                     }
                 } else {
                     io.github.haige120.cloudreader.ui.CloudReaderShell(
-                        destination, { destination = it }, snackbarHostState,
+                        destination, {
+                            settingsPage = SettingsPage.GENERAL
+                            destination = it
+                        }, snackbarHostState,
+                        onStorage = { settingsPage = SettingsPage.STORAGE; destination = MainDestination.SETTINGS },
                         layout = layout, onLayoutChange = { next ->
                             scope.launch {
                                 try {
-                                    if (next.showNavigation != layout.showNavigation)
-                                        app.preferences.setBool(LibraryLayout.NAVIGATION, next.showNavigation)
-                                    if (next.showContinueReading != layout.showContinueReading)
-                                        app.preferences.setBool(LibraryLayout.CONTINUE_READING, next.showContinueReading)
+                                    app.preferences.set(next.changesFrom(layout))
                                 } catch (_: java.io.IOException) {
                                     snackbarHostState.showSnackbar("Couldn’t save the library layout.")
                                 }
@@ -297,7 +293,8 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                         },
                     ) {
                                 when (destination) {
-                                    MainDestination.LIBRARY -> LibraryScreen(
+                                    MainDestination.LIBRARY -> shelfState.SaveableStateProvider("shelf") {
+                                        LibraryScreen(searchRequest = searchRequest, onSearchHandled = { searchRequest = 0 },
                                         app = app,
                                         actions = LibraryScreenActions(
                                           onSync = { scope.launch { app.requestSync(SyncTrigger.MANUAL) } },
@@ -323,12 +320,14 @@ private fun CloudReaderRoot(activity: MainActivity, app: CloudReaderApp) {
                                           onToggleFavorite = { book -> scope.launch { app.library.bookmark(book) } },
                                         ),
                                     )
+                                    }
                                     MainDestination.ASSISTANT -> AssistantScreen(
                                         app = app, context = readerContext, onRead = ::openBook,
                                         onContextConsumed = { readerContext = null },
                                         onMessage = { message = it },
                                     )
                                     MainDestination.SETTINGS -> SettingsScreen(
+                                        page = settingsPage, onPage = { settingsPage = it },
                                         agent = agent,
                                         activity = activity,
                                         app = app,
